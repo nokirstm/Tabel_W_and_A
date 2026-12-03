@@ -1,10 +1,11 @@
 # -- coding: utf-8 --
-"""Табель — учёт рабочего времени и выплат. Windows (Tkinter). ВЕРСИЯ 2.0.11-unlinkfix."""
+"""Табель — учёт рабочего времени и выплат. Windows (Tkinter). ВЕРСИЯ 2.0.12-outbox."""
 import os
 import sys
 import json
 import copy
 import queue
+import threading
 import traceback
 import tempfile
 import datetime as dt
@@ -42,6 +43,7 @@ SYNC_API_TOKEN = "28096b2395454f05a7ce7a2b0fcfe3b2e58fd9bed8d5465db4560056a66265
 APPROVED_COLOR = "#249d07"
 POLL_MS = 30000
 POLL_MS_BACKOFF = 60000
+OUTBOX_MS = 60000
 QUEUE_MS = 100
 
 WEEK_COLS = ("wd", "date", "time", "hours", "xtime", "xhours", "works",
@@ -483,6 +485,9 @@ class App(tk.Tk):
         self.bind("<Next>", lambda e: self.shift_day(1))
         self._after_queue = self.after(QUEUE_MS, self._queue_loop)
         self._after_poll = self.after(POLL_MS, self._poll_loop)
+        self._outbox_busy = False
+        self._outbox_after = None
+        self._outbox_loop()
         if SYNC_AVAILABLE and not self._has_role_creds():
             self.after(600, self.open_registration)
 
@@ -503,6 +508,58 @@ class App(tk.Tk):
             with open(self.sync_log_path, "a", encoding="utf-8") as f:
                 f.write("%s [%s] %s\n" % (dt.datetime.now().strftime("%d.%m.%Y %H:%M:%S"), kind, text))
         except Exception: pass
+
+    # ------------------------------------------------ исходящая очередь записей
+    def _employee_sync_ready(self):
+        if not (SYNC_AVAILABLE and self.sync_client): return False
+        if self.role != "employee": return False
+        emp_id, emp_tok = self._employee_creds()
+        return bool(emp_id and emp_tok)
+
+    def _outbox_loop(self):
+        self._outbox_after = None
+        if not self.winfo_exists(): return
+        try:
+            if self._employee_sync_ready():
+                self.kick_outbox(backfill=True)
+        except Exception as ex:
+            self._log_sync("outbox", "сбой планировщика отправки: %s" % ex)
+        try: self._outbox_after = self.after(OUTBOX_MS, self._outbox_loop)
+        except tk.TclError: self._outbox_after = None
+
+    def kick_outbox(self, backfill=False):
+        """Ставит накопленные дни в очередь и запускает отправку в фоне."""
+        if not self._employee_sync_ready() or self._outbox_busy: return False
+        emp_id, _ = self._employee_creds()
+        if backfill:
+            added = self.db.backfill_outbox(emp_id)
+            if added:
+                self._log_sync("outbox", "в очередь поставлено локальных дней: %d" % added)
+        if not self.db.outbox_size():
+            self._update_sync_panel()
+            return False
+        self._outbox_busy = True
+        threading.Thread(target=self._outbox_worker, daemon=True).start()
+        return True
+
+    def _outbox_worker(self):
+        try:
+            res = self.sync_client.flush_outbox(self.db, log=self._log_sync)
+        except Exception as ex:
+            res = {"sent": 0, "retried": 0, "rejected": 0, "error": str(ex)}
+        self.sync_queue.put(("outbox", res))
+
+    def _on_outbox_result(self, result):
+        self._outbox_busy = False
+        sent = int(result.get("sent") or 0)
+        rejected = int(result.get("rejected") or 0)
+        if sent:
+            self.refresh_week(); self.refresh_history()
+        err = str(result.get("error") or "")
+        self._sync_last_error = ("отправка: " + err) if err else ""
+        if rejected:
+            ui.toast(self, "Сервер отклонил %d записей — смотрите журнал синхронизации" % rejected, "err")
+        self._update_sync_panel()
 
     # ------------------------------------------------ дисковый кэш списков
     def _save_list_disk(self, key, result):
@@ -535,6 +592,7 @@ class App(tk.Tk):
 
     def _poll_loop(self):
         self._after_poll = None
+        if not self.winfo_exists(): return
         # Пока список/карточка сотрудника в полёте — опрос не стартует,
         # чтобы не конкурировать за глобальный лок Apps Script.
         if self._net_in_flight:
@@ -549,7 +607,8 @@ class App(tk.Tk):
                 self.sync_client.send_async("poll_commands", callback=lambda r: self.sync_queue.put(("poll", r)))
         except Exception as ex:
             self.sync_queue.put(("poll", {"ok": False, "error": str(ex)}))
-        self._after_poll = self.after(self._poll_delay, self._poll_loop)
+        try: self._after_poll = self.after(self._poll_delay, self._poll_loop)
+        except tk.TclError: self._after_poll = None
 
     def _poll_now(self):
         if not (SYNC_AVAILABLE and self.sync_client):
@@ -560,6 +619,7 @@ class App(tk.Tk):
         ui.toast(self, "Опрос сервера отправлен")
 
     def _queue_loop(self):
+        if not self.winfo_exists(): return
         try:
             while True:
                 event = self.sync_queue.get_nowait()
@@ -597,12 +657,15 @@ class App(tk.Tk):
                     elif kind == "approve_emp":
                         ev = self._employee_view
                         if ev is not None and ev.winfo_exists(): ev.on_approve_result(rest[0], rest[1] if len(rest) > 1 else "")
+                    elif kind == "outbox":
+                        self._on_outbox_result(rest[0])
                 except Exception as ex:
                     self._sync_last_error = str(ex)
                     self._log_sync("error", "сбой обработки %s: %s" % (kind, ex))
         except queue.Empty: pass
         except Exception as ex: self._sync_last_error = str(ex)
-        self._after_queue = self.after(QUEUE_MS, self._queue_loop)
+        try: self._after_queue = self.after(QUEUE_MS, self._queue_loop)
+        except tk.TclError: self._after_queue = None
 
     def _handle_poll(self, result):
         self.sync_stats["polls"] += 1
@@ -957,6 +1020,26 @@ class App(tk.Tk):
             s = self.sync_stats
             stat.config(text="Последний опрос: %s  •  опросов: %d  •  команд получено: %d  •  применено: %d  •  пропущено: %d\nЖурнал синхронизации: %s"
                         % (self._sync_last_poll, s["polls"], s["items"], s["applied"], s["skipped"], self.sync_log_path))
+        lbl_out = getattr(self, "lbl_outbox", None)
+        if lbl_out is not None and self.role == "employee":
+            left = self.db.outbox_size()
+            if left:
+                lbl_out.config(text="Ждёт отправки на сервер: %d %s" % (left, "запись" if left == 1 else "записей"),
+                               fg=T["warn"])
+            else:
+                lbl_out.config(text="Все записи отправлены на сервер", fg=APPROVED_COLOR)
+
+    def send_all_days(self):
+        if not self._employee_sync_ready():
+            ui.toast(self, "Нет регистрации сотрудника — отправка невозможна", "warn"); return
+        if self._outbox_busy:
+            ui.toast(self, "Отправка уже идёт, подождите…"); return
+        added = self.db.backfill_outbox(self.db.get("employee_id", ""))
+        started = self.kick_outbox()
+        if started:
+            ui.toast(self, "Отправка запущена: %d записей" % max(added, self.db.outbox_size()))
+        else:
+            ui.toast(self, "Все записи уже отправлены")
 
     def _build_header(self):
         head = tk.Frame(self, bg=T["accent"], height=74)
@@ -1316,6 +1399,9 @@ class App(tk.Tk):
         ttk.Button(rowb, text="Показать токен", style="Ghost.TButton", command=self.show_token).pack(side="left", padx=(8, 0))
         ttk.Button(rowb, text="Восстановить аккаунт", style="Ghost.TButton", command=self.open_restore).pack(side="left", padx=(8, 0))
         ttk.Button(rowb, text="Опросить сейчас", style="Ghost.TButton", command=self._poll_now).pack(side="left", padx=(8, 0))
+        ttk.Button(rowb, text="Отправить всё на сервер", style="Ghost.TButton", command=self.send_all_days).pack(side="left", padx=(8, 0))
+        self.lbl_outbox = tk.Label(b5, text="", bg=T["surface"], fg=T["text_muted"], font=F_SMALL, anchor="w")
+        self.lbl_outbox.pack(fill="x", pady=(6, 0))
         self.load_settings()
 
     def toggle_lunch(self):
@@ -1442,9 +1528,17 @@ class App(tk.Tk):
             messagebox.showwarning("Не хватает данных", "Укажите время окончания работы."); return
         if e.extra_on and (e.extra_start is None or e.extra_end is None) and not e.extra_use_fixed:
             messagebox.showwarning("Дополнительные работы", "Укажите начало и конец доп. работ или включите оплату фиксированной суммой."); return
+        e.version = self.db.increment_day_version(self.current)
+        can_send = self._employee_sync_ready()
+        e.sync_status = "pending" if can_send else "local"
         self.db.save_day(e)
+        if can_send:
+            self.db.queue_day(e, self.db.get("employee_id", ""))
+            self.kick_outbox()
         self.lbl_saved.config(text="● сохранено " + dt.datetime.now().strftime("%H:%M:%S"))
-        ui.toast(self, "День %02d.%02d сохранён — %s" % (self.current.day, self.current.month, fmt_money(e.total_pay)))
+        ui.toast(self, "День %02d.%02d сохранён — %s%s" % (
+            self.current.day, self.current.month, fmt_money(e.total_pay),
+            " и отправляется на сервер" if can_send else " (локально)"))
         self.refresh_week()
         self.refresh_history()
 
@@ -1721,19 +1815,27 @@ class App(tk.Tk):
             except AttributeError: os.system('xdg-open "%s"' % path)
 
     def _on_close(self):
-        for aid in (self._after_poll, self._after_queue):
-            if aid:
-                try: self.after_cancel(aid)
-                except Exception: pass
-        self._after_poll = None
-        self._after_queue = None
         try:
             if not getattr(self, "_locked", False) and self.role != "manager":
                 e = self.collect()
                 if not e.is_empty: self.db.save_day(e)
         except Exception: pass
-        self.db.close()
+        try: self.db.close()
+        except Exception: pass
         self.destroy()
+
+    def destroy(self):
+        # Снимаем отложенные вызовы до уничтожения окна, иначе Tk пишет
+        # «invalid command name ...» в журнал синхронизации.
+        for aid in (getattr(self, "_after_poll", None), getattr(self, "_after_queue", None),
+                    getattr(self, "_after_outbox", None)):
+            if aid:
+                try: self.after_cancel(aid)
+                except Exception: pass
+        self._after_poll = None
+        self._after_queue = None
+        self._after_outbox = None
+        super().destroy()
 
 # ------------------------------------------------------- интерфейс руководителя
 class ManagerRoot(tk.Frame):

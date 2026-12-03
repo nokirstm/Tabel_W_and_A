@@ -4,10 +4,11 @@
 Android-версия (Kivy). Собирается в .apk через buildozer.
 Использует то же ядро расчётов, что и Windows-версия: core/timecard_core.py
 
-ВЕРСИЯ 2.0.0 - синхронизация с сервером, защиты экрана дня, всеядный ввод
+ВЕРСИЯ 2.0.1 - отправка дней через очередь с повторами (outbox)
 """
 import os
 import sys
+import threading
 import datetime as dt
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -730,23 +731,21 @@ class DayScreen(Screen):
             return
         e.approved_at = saved.approved_at
         e.version = self.app.db.increment_day_version(self.app.current)
-        e.sync_status = "local"
+        can_send = self.app._sync_ready()
+        e.sync_status = "pending" if can_send else "local"
         self.app.db.save_day(e)
-        toast("Сохранено: %s" % fmt_money(e.total_pay))
-        self._send_day_updated(e)
+        if can_send:
+            self.app.db.queue_day(e, self.app.db.get("employee_id", ""))
+            self.app.flush_outbox()
+        toast("Сохранено: %s%s" % (fmt_money(e.total_pay),
+                                   " — отправляю на сервер" if can_send else " (локально)"))
 
     def _send_day_updated(self, e):
-        if not (SYNC_AVAILABLE and self.app.sync_client):
+        """Совместимость: день уже сохранён, здесь только постановка в очередь."""
+        if not self.app._sync_ready():
             return
-        emp_id = self.app.db.get("employee_id", "")
-        emp_token = self.app.db.get("employee_token", "") or self.app.db.get("secret_key", "")
-        if not (emp_id and emp_token):
-            return
-        payload = e.to_dict()
-        for k in ("version", "sync_status", "approved_at"):
-            payload.pop(k, None)
-        self.app.sync_client.send_async("day_updated", emp_id, emp_token,
-                                        e.date, payload, e.version)
+        self.app.db.queue_day(e, self.app.db.get("employee_id", ""))
+        self.app.flush_outbox()
 
     def clear(self):
         if not getattr(self, "_load_ok", True):
@@ -1300,6 +1299,9 @@ class TabelApp(App):
 
             self.sync_event = Clock.schedule_interval(self._poll_sync, 30)
             Clock.schedule_once(lambda *_: self._poll_sync(0), 3)
+            self._outbox_busy = False
+            Clock.schedule_interval(self._flush_outbox_tick, 60)
+            Clock.schedule_once(lambda *_: self.flush_outbox(), 5)
 
         Window.clearcolor = C["bg"]
 
@@ -1358,6 +1360,33 @@ class TabelApp(App):
         self.s_day.load(self.current)
         self.go("day")
         return root
+
+    def _sync_ready(self):
+        return bool(SYNC_AVAILABLE and self.sync_client and
+                    self.db.get("employee_id", "") and
+                    (self.db.get("employee_token", "") or self.db.get("secret_key", "")))
+
+    def _flush_outbox_tick(self, _dt):
+        self.flush_outbox()
+
+    def flush_outbox(self):
+        """Досылает накопленные дни. Работа идёт в потоке, UI не блокируется."""
+        if not self._sync_ready() or getattr(self, "_outbox_busy", False):
+            return
+        self._outbox_busy = True
+        emp_id = self.db.get("employee_id", "")
+
+        def worker():
+            try:
+                self.db.backfill_outbox(emp_id)
+                self.sync_client.flush_outbox(self.db)
+            except Exception:
+                pass
+            finally:
+                self._outbox_busy = False
+            Clock.schedule_once(lambda *_: self._refresh_ui(), 0)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _poll_sync(self, _dt):
         """Фоновая синхронизация - получение команд из очереди."""

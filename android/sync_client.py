@@ -2,6 +2,8 @@
 """Сетевой клиент синхронизации.
 ЗЕРКАЛО: core/sync_client.py и android/sync_client.py обязаны совпадать байт-в-байт."""
 import os
+import json
+import time
 import uuid
 import threading
 import requests
@@ -75,6 +77,92 @@ class SyncClient:
             return {"ok": False, "error": "no_connection"}
         except Exception as e:
             return {"ok": False, "error": str(e)}
+
+    # ------------------------------------------------------------- исходящая очередь
+    RETRYABLE_ERRORS = ("busy", "timeout", "no_connection", "server_error", "internal")
+    PERMANENT_ERRORS = ("unauthorized api_token", "employee not found", "invalid employee_token",
+                        "device not linked to employee", "employee is archived")
+
+    @staticmethod
+    def backoff_seconds(attempts):
+        """5, 10, 20, 40, 80, 160, 300, 300… секунд — чтобы не долбить занятый сервер."""
+        return min(300, 5 * (2 ** min(int(attempts or 0), 6)))
+
+    def send_blocking(self, command, payload=None, employee_id=None, employee_token=None, timeout=15):
+        return self._make_request(command, payload, employee_id, employee_token)
+
+    def flush_outbox(self, storage, log=None, limit=200):
+        """Отправляет накопленные дни. Возвращает сводку: sent/retried/rejected.
+
+        Правила: успех — день убирается из очереди; conflict — версия поднимается выше
+        серверной и запись повторяется; busy/timeout/сеть — повтор с нарастающей паузой;
+        отказ по правам — окончательно (день помечается rejected)."""
+        sent = retried = rejected = 0
+        last_error = ""
+
+        def note(kind, text):
+            if log:
+                try: log(kind, text)
+                except Exception: pass
+
+        for row in storage.pending_outbox(limit=limit):
+            date = str(row.get("key") or "")
+            row_id = int(row.get("id") or 0)
+            try:
+                payload = json.loads(row.get("payload") or "{}")
+            except (TypeError, ValueError):
+                storage.reject_outbox(row_id, "bad payload", date, commit=False)
+                rejected += 1
+                note("outbox", "день %s: битый payload, отправка отменена" % date)
+                continue
+
+            emp_id = self.employee_id or str(row.get("employee_id") or "")
+            try: version = int(row.get("version") or 1)
+            except (TypeError, ValueError): version = 1
+            body = {"date": date, "entry": payload, "version": version}
+            result = self._make_request("day_updated", body, emp_id, self.employee_token)
+
+            if result.get("ok") and result.get("status") == "synced":
+                storage.finish_outbox(row_id, date, commit=False)
+                sent += 1
+                note("outbox", "день %s отправлен" % date)
+                continue
+
+            if result.get("ok") and result.get("status") == "conflict":
+                # current_approved === False приходит только от обновлённого сервера.
+                # Если поле не пришло (старый code.gs) — считаем, что сервер главнее,
+                # чтобы не перезаписать одобренный день.
+                if result.get("current_approved") is not False:
+                    storage.finish_outbox(row_id, date, commit=False)
+                    sent += 1
+                    note("outbox", "день %s: на сервере новее, локальная копия закрыта" % date)
+                    continue
+                try: current = int(result.get("current_version") or 0)
+                except (TypeError, ValueError): current = 0
+                new_version = current + 1
+                storage.set_day_version(date, new_version)
+                storage.retry_outbox(row_id, "conflict", 0, version=new_version, commit=False)
+                retried += 1
+                note("outbox", "день %s: конфликт версий, повышаю до v%d" % (date, new_version))
+                continue
+
+            error = str(result.get("error") or "")
+            if error in self.PERMANENT_ERRORS:
+                storage.reject_outbox(row_id, error, date, commit=False)
+                rejected += 1
+                note("outbox", "день %s отклонён сервером: %s" % (date, error))
+                continue
+
+            attempts = int(row.get("attempts") or 0)
+            delay = self.backoff_seconds(attempts)
+            storage.retry_outbox(row_id, error or "unknown", delay, commit=False)
+            retried += 1
+            last_error = error
+            note("outbox", "день %s: %s, повтор через %d с" % (date, error or "нет связи", delay))
+
+        try: storage.commit()
+        except Exception: pass
+        return {"sent": sent, "retried": retried, "rejected": rejected, "error": last_error}
 
     def send_async(self, method_name, *args, callback=None):
         def worker():

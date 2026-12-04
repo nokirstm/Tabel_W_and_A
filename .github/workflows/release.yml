@@ -40,6 +40,12 @@ jobs:
           pip install -r windows/requirements.txt
           pip install pyinstaller
 
+      - name: Тесты ядра
+        run: |
+          python test_core.py
+          python tools/test_sync_config.py
+          python tools/test_outbox.py
+
       - name: Токен сервера из секретов репозитория
         env:
           TABEL_SYNC_URL: ${{ secrets.SYNC_API_URL }}

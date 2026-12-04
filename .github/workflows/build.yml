@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+env:
+  PYTHONUTF8: "1"
+
 jobs:
   # ------------------------------------------------------------- WINDOWS .EXE
   windows-exe:

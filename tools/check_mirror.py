@@ -3,6 +3,7 @@
 Правило проекта: расчётное ядро и сетевой клиент обязаны быть одинаковыми на
 Windows и Android, иначе платформы начинают считать по-разному.
 Запуск: python tools/check_mirror.py  (возвращает 1 при расхождении).
+Вывод только ASCII: на Windows-раннере консоль cp1252 и русский текст роняет шаг.
 """
 import hashlib
 import os
@@ -27,7 +28,7 @@ def main():
     for left, right in PAIRS:
         pl, pr = os.path.join(ROOT, left), os.path.join(ROOT, right)
         if not (os.path.exists(pl) and os.path.exists(pr)):
-            print("SKIP  %s / %s: в этой ветке файла нет" % (left, right))
+            print("SKIP  %s / %s: file is absent in this branch" % (left, right))
             continue
         dl, dr = _digest(pl), _digest(pr)
         checked += 1
@@ -37,9 +38,9 @@ def main():
             print("FAIL  %s != %s (%s vs %s)" % (left, right, dl[:12], dr[:12]))
             ok = False
     if not checked:
-        print("НЕЧЕГО ПРОВЕРЯТЬ: зеркальные файлы не найдены")
+        print("NOTHING CHECKED: mirrored files not found")
         return 1
-    print("ЗЕРКАЛО:", "в порядке" if ok else "РАСХОДИТСЯ")
+    print("MIRROR:", "ok" if ok else "diverged")
     return 0 if ok else 1
 
 

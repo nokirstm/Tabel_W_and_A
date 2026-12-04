@@ -43,6 +43,9 @@ jobs:
       - name: Install Buildozer
         run: pip install -q buildozer cython==0.29.36 virtualenv
 
+      - name: Обход бага buildozer с build-tools
+        run: python tools/fix_buildozer_buildtools.py
+
       - name: Validate Android-only runtime modules
         working-directory: android
         run: |

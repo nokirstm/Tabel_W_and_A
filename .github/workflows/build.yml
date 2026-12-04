@@ -70,6 +70,9 @@ jobs:
       - name: Buildozer
         run: pip install --upgrade buildozer cython==0.29.36 virtualenv
 
+      - name: Обход бага buildozer с build-tools
+        run: python tools/fix_buildozer_buildtools.py
+
       - name: Копирование общего ядра в проект
         run: cp core/timecard_core.py core/reports.py core/sync_config.py android/
 

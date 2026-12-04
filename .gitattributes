@@ -1,0 +1,6 @@
+# Зеркальные файлы обязаны совпадать байт-в-байт на любой машине.
+# Без этого git на Windows коммитит CRLF, а проверка зеркала в CI падает.
+core/timecard_core.py text eol=lf
+core/sync_client.py text eol=lf
+android/timecard_core.py text eol=lf
+android/sync_client.py text eol=lf

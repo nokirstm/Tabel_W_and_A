@@ -58,9 +58,15 @@ try:
 except ImportError:
     SYNC_AVAILABLE = False
 
-SYNC_API_URL = ("https://script.google.com/macros/s/"
-                "AKfycbwDWAS8t__5y3WdFudGQa8OMyWxxBYl56tiJY5RHjR1EmBPiyTrlXUpa2CcmI-q3sQBdQ/exec")
-SYNC_API_TOKEN = "28096b2395454f05a7ce7a2b0fcfe3b2e58fd9bed8d5465db4560056a662659c"
+# Адрес и токен сервера не хранятся в репозитории: sync_config.json в приватной
+# папке → переменные окружения → sync_secret.py, созданный при сборке.
+try:
+    from sync_config import load_sync_config
+    SYNC_API_URL, SYNC_API_TOKEN = load_sync_config()
+except Exception:
+    SYNC_API_URL, SYNC_API_TOKEN = "", ""
+if not (SYNC_API_URL and SYNC_API_TOKEN):
+    SYNC_AVAILABLE = False
 
 C = {k: hexc(v) for k, v in T.items()}
 

@@ -37,9 +37,16 @@ try:
 except ImportError:
     SYNC_AVAILABLE = False
 
-SYNC_API_URL = ("https://script.google.com/macros/s/"
-                "AKfycbwDWAS8t__5y3WdFudGQa8OMyWxxBYl56tiJY5RHjR1EmBPiyTrlXUpa2CcmI-q3sQBdQ/exec")
-SYNC_API_TOKEN = "28096b2395454f05a7ce7a2b0fcfe3b2e58fd9bed8d5465db4560056a662659c"
+# Адрес и токен сервера не хранятся в репозитории.
+# Порядок: sync_config.json в папке данных → переменные окружения → sync_secret.py,
+# который создаётся при сборке из GitHub Secrets (tools/make_sync_secret.py).
+try:
+    from sync_config import load_sync_config, is_configured
+    SYNC_API_URL, SYNC_API_TOKEN = load_sync_config()
+except Exception:
+    SYNC_API_URL, SYNC_API_TOKEN = "", ""
+if not (SYNC_API_URL and SYNC_API_TOKEN):
+    SYNC_AVAILABLE = False
 APPROVED_COLOR = "#249d07"
 POLL_MS = 30000
 POLL_MS_BACKOFF = 60000
@@ -1005,7 +1012,13 @@ class App(tk.Tk):
         if lbl_dev is None or lbl_reg is None: return
         if not (SYNC_AVAILABLE and self.sync_client):
             lbl_dev.config(text="")
-            lbl_reg.config(text="Синхронизация недоступна в этой сборке", fg=T["text_muted"]); return
+            if not (SYNC_API_URL and SYNC_API_TOKEN):
+                lbl_reg.config(text="Сервер не настроен: нет адреса и токена. "
+                                    "Файл sync_config.json в папке данных приложения.",
+                               fg=T["warn"])
+            else:
+                lbl_reg.config(text="Синхронизация недоступна в этой сборке", fg=T["text_muted"])
+            return
         lbl_dev.config(text="ID устройства: " + self.sync_client.device_id)
         emp_id, _ = self._creds()
         role_txt = "руководитель" if self.role == "manager" else "сотрудник"

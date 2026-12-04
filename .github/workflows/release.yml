@@ -40,6 +40,12 @@ jobs:
           pip install -r windows/requirements.txt
           pip install pyinstaller
 
+      - name: Токен сервера из секретов репозитория
+        env:
+          TABEL_SYNC_URL: ${{ secrets.SYNC_API_URL }}
+          TABEL_SYNC_TOKEN: ${{ secrets.SYNC_API_TOKEN }}
+        run: python tools/make_sync_secret.py
+
       - name: Сборка EXE
         working-directory: windows
         run: pyinstaller tabel.spec --noconfirm --distpath dist --workpath build
@@ -85,6 +91,12 @@ jobs:
           test -f java/org/tabel/bridge/WorksEditor.java
           test -f java/org/tabel/bridge/DocumentReader.java
           echo "Source commit: $(git rev-parse HEAD)"
+
+      - name: Токен сервера из секретов репозитория
+        env:
+          TABEL_SYNC_URL: ${{ secrets.SYNC_API_URL }}
+          TABEL_SYNC_TOKEN: ${{ secrets.SYNC_API_TOKEN }}
+        run: python tools/make_sync_secret.py
 
       - name: Сборка APK
         working-directory: android

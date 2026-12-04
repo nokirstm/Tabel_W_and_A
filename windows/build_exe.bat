@@ -14,18 +14,29 @@ if errorlevel 1 (
     exit /b 1
 )
 
-echo [1/3] Установка зависимостей...
+echo [1/4] Установка зависимостей...
 python -m pip install --upgrade pip >nul
 python -m pip install -r requirements.txt
 if errorlevel 1 goto err
 
 echo.
-echo [2/3] Сборка exe...
+echo [2/4] Токен сервера...
+if defined TABEL_SYNC_TOKEN (
+    python "..\tools\make_sync_secret.py"
+    if errorlevel 1 goto err
+) else (
+    echo     [!] Переменные TABEL_SYNC_URL / TABEL_SYNC_TOKEN не заданы.
+    echo     Сборка соберётся, но подключаться к серверу не будет,
+    echo     пока рядом с базой не появится sync_config.json.
+)
+
+echo.
+echo [3/4] Сборка exe...
 python -m PyInstaller tabel.spec --noconfirm --clean
 if errorlevel 1 goto err
 
 echo.
-echo [3/3] Готово!
+echo [4/4] Готово!
 echo Файл: %cd%\dist\Tabel.exe
 echo.
 explorer "%cd%\dist"

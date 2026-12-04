@@ -13,6 +13,10 @@ sync_log.txt
 device_id.txt
 list_cache.json
 
+# Секреты сервера: токен попадает в сборку, но не в репозиторий
+sync_secret.py
+sync_config.json
+
 # Сборка
 build/
 dist/

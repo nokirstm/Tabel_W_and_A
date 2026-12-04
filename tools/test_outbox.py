@@ -14,6 +14,8 @@ from contextlib import contextmanager
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "core"))
+# На ветке android-backup-v1 клиент синхронизации лежит в android/, ядра — в core/.
+sys.path.insert(0, os.path.join(ROOT, "android"))
 sys.path.insert(0, HERE)
 
 import fake_requests  # noqa: E402

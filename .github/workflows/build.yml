@@ -56,6 +56,11 @@ jobs:
             libtinfo6 cmake libffi-dev libssl-dev \
             libltdl-dev python3-dev
 
+      - name: Java 17 для Gradle
+        run: |
+          echo "JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64" >> "$GITHUB_ENV"
+          echo "/usr/lib/jvm/java-17-openjdk-amd64/bin" >> "$GITHUB_PATH"
+
       - name: Buildozer
         run: pip install --upgrade buildozer cython==0.29.36 virtualenv
 

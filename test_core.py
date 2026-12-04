@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Проверка ядра на реальных цифрах из бумажной ведомости и записей за 17–21.08."""
-import sys, os, datetime as dt
+import sys, os, tempfile, datetime as dt
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "core"))
 from timecard_core import (DayEntry, Storage, Totals, parse_time, parse_duration,
                            fmt_hm_short, fmt_money, week_title)
@@ -21,7 +21,7 @@ check("обед 30", parse_duration("30"), 30)
 check("обед 1.00", parse_duration("1.00"), 60)
 
 print("\n== строки из карточки за август (ставка 250) ==")
-rows = [("8", "17.27", 0, "9.27", 2362),   # в бумаге записано 9.07 — описка, 8:00→17:27 = 9 ч 27 мин
+rows = [("8", "17.27", 0, "9.27", 2363),   # 9 ч 27 мин × 250 = 2362,5 → «половина вверх» = 2363
         ("8", "12.30", 0, "4.30", 1125),
         ("8", "17.20", 0, "9.20", 2333),
         ("8", "12.33", 0, "4.33", 1138),
@@ -32,7 +32,9 @@ for s, e, l, exp_hm, exp_pay in rows:
     check("с %s по %s" % (s, e), (fmt_hm_short(d.work_min), round(d.day_pay)), (exp_hm, exp_pay))
 
 print("\n== неделя 17–21.08 из твоих записей ==")
-db = "/tmp/test_tabel.db"
+# Кроссплатформенный путь: на Windows "/tmp/..." превращается в D:\tmp\...
+# и падает с OperationalError, потому что такой папки нет.
+db = os.path.join(tempfile.gettempdir(), "test_tabel.db")
 if os.path.exists(db): os.remove(db)
 st = Storage(db)
 data = [
@@ -70,6 +72,15 @@ check("часы основные", fmt_hm_short(t.work_min), "46.27")
 check("часы доп",      fmt_hm_short(t.extra_min), "6.30")
 check("доп оплата",    round(t.extra_pay), 1625)
 check("итог недели",   round(t.total_pay), round(t.day_pay + 1625 + 500))
+
+print("\n== округление до рубля (единое правило «половина вверх») ==")
+from timecard_core import round_ruble
+check("2362.5 -> 2363", round_ruble(2362.5), 2363)
+check("0.5 -> 1", round_ruble(0.5), 1)
+check("1.5 -> 2", round_ruble(1.5), 2)
+check("2.5 -> 3", round_ruble(2.5), 3)
+check("-2362.5 -> -2363", round_ruble(-2362.5), -2363)
+check("ставка 125 × 8ч", round_ruble(8 * 125), 1000)
 
 print("\n== история / повторное чтение ==")
 st2 = Storage(db)

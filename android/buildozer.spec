@@ -1,5 +1,5 @@
-[app]
-title = Табель 2.0
+﻿[app]
+title = РўР°Р±РµР»СЊ 2.0
 package.name = tabel
 package.domain = ru.tabel
 source.dir = .
@@ -7,7 +7,7 @@ source.include_exts = py,png,jpg,ttf,kv,json,java
 source.include_patterns = assets/*
 source.exclude_dirs = tests
 android.add_src = java
-version = 2.0.0
+version = 2.0.1
 requirements = python3,kivy==2.1.0,requests,certifi
 orientation = portrait
 fullscreen = 0

@@ -1,12 +1,14 @@
 # -- coding: utf-8 --
-"""Ядро учёта рабочего времени и выплат. ВЕРСИЯ 2.0.1-rounding.
+"""Ядро учёта рабочего времени и выплат. ВЕРСИЯ 2.0.2-outbox.
 Надмножество версии 1.1.3: сохранены штрафы и схема настроек received_*,
 добавлены поля синхронизации version/sync_status и employee_id для фильтрации.
 Правило округления 2.0.1: все денежные величины округляются до целого рубля
-В МОМЕНТ РАСЧЁТА (round_ruble), поэтому суммы колонок сходятся с итогами."""
+В МОМЕНТ РАСЧЁТА (round_ruble), поэтому суммы колонок сходятся с итогами.
+2.0.2: исходящая очередь outbox — дни не теряются при сбоях сети и «busy»."""
 import os
 import re
 import json
+import time
 import sqlite3
 import datetime as dt
 from dataclasses import dataclass, asdict
@@ -224,6 +226,20 @@ CREATE TABLE IF NOT EXISTS days (
 );
 CREATE INDEX IF NOT EXISTS idx_days_date ON days(date);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
+-- Исходящая очередь: всё, что ещё не подтверждено сервером.
+CREATE TABLE IF NOT EXISTS outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    key TEXT NOT NULL,
+    employee_id TEXT DEFAULT '',
+    payload TEXT DEFAULT '{}',
+    version INTEGER DEFAULT 1,
+    attempts INTEGER DEFAULT 0,
+    next_try INTEGER DEFAULT 0,
+    last_error TEXT DEFAULT '',
+    created_at TEXT DEFAULT '',
+    UNIQUE(kind, key)
+);
 """
 
 DEFAULT_SETTINGS = {
@@ -285,10 +301,10 @@ class Storage:
         if r: return DayEntry.from_row(r)
         return DayEntry(date=date, rate=self.get_float("rate", 250), extra_rate=self.get_float("extra_rate", 250))
 
-    def save_day(self, e):
+    def save_day(self, e, commit=True):
         if e.is_empty:
             self.conn.execute("DELETE FROM days WHERE date=?", (e.date,))
-            self.conn.commit()
+            if commit: self.conn.commit()
             return
         self.conn.execute("""
             INSERT INTO days(date,start,end,lunch_on,lunch_min,works,extra_on,
@@ -312,7 +328,7 @@ class Storage:
                 sync_status=excluded.sync_status, employee_id=excluded.employee_id
         """, {**e.to_dict(), "lunch_on": int(e.lunch_on), "extra_on": int(e.extra_on),
               "extra_use_fixed": int(e.extra_use_fixed), "penalty_on": int(e.penalty_on)})
-        self.conn.commit()
+        if commit: self.conn.commit()
 
     def delete_day(self, date):
         if isinstance(date, dt.date): date = date.isoformat()
@@ -426,6 +442,95 @@ class Storage:
         v = self.get_week_version(anchor) + 1
         self.set("payver_" + self._monday(anchor), str(v))
         return v
+
+    # ---------------------------------------------------------------- исходящая очередь
+    def set_day_version(self, date, version):
+        if isinstance(date, dt.date): date = date.isoformat()
+        self.conn.execute("UPDATE days SET version=? WHERE date=?", (int(version), date))
+        self.conn.commit()
+
+    def set_day_sync_status(self, date, status):
+        if isinstance(date, dt.date): date = date.isoformat()
+        self.conn.execute("UPDATE days SET sync_status=? WHERE date=?", (str(status), date))
+        self.conn.commit()
+
+    def day_sync_status(self, date):
+        if isinstance(date, dt.date): date = date.isoformat()
+        r = self.conn.execute("SELECT sync_status FROM days WHERE date=?", (date,)).fetchone()
+        return str(r["sync_status"] or "") if r else ""
+
+    def queue_day(self, entry, employee_id="", commit=True):
+        """Кладёт день в исходящую очередь. Повторный вызов перезаписывает запись
+        (последняя правка дня побеждает), поэтому очередь не растёт от каждого сохранения."""
+        payload = entry.to_dict()
+        for key in ("id", "version", "sync_status", "approved_at"):
+            payload.pop(key, None)
+        self.conn.execute(
+            """INSERT INTO outbox(kind,key,employee_id,payload,version,attempts,next_try,last_error,created_at)
+               VALUES('day',?,?,?,?,0,0,'',?)
+               ON CONFLICT(kind,key) DO UPDATE SET
+                   employee_id=excluded.employee_id, payload=excluded.payload,
+                   version=excluded.version, attempts=0, next_try=0, last_error=''""",
+            (entry.date, str(employee_id or ""), json.dumps(payload, ensure_ascii=False),
+             int(entry.version or 1), dt.datetime.now().isoformat(timespec="seconds")))
+        if commit: self.conn.commit()
+
+    def pending_outbox(self, limit=50, now_ts=None):
+        now_ts = time.time() if now_ts is None else now_ts
+        rows = self.conn.execute(
+            "SELECT * FROM outbox WHERE next_try<=? ORDER BY id LIMIT ?",
+            (int(now_ts), int(limit))).fetchall()
+        return [dict(r) for r in rows]
+
+    def outbox_size(self):
+        row = self.conn.execute("SELECT COUNT(*) AS c FROM outbox").fetchone()
+        return int(row["c"] if row else 0)
+
+    def outbox_by_key(self, key, kind="day"):
+        row = self.conn.execute("SELECT * FROM outbox WHERE kind=? AND key=?", (kind, key)).fetchone()
+        return dict(row) if row else None
+
+    def finish_outbox(self, row_id, day_date=None, commit=True):
+        self.conn.execute("DELETE FROM outbox WHERE id=?", (int(row_id),))
+        if day_date:
+            self.conn.execute("UPDATE days SET sync_status='synced' WHERE date=?", (day_date,))
+        if commit: self.conn.commit()
+
+    def retry_outbox(self, row_id, error, delay_seconds, version=None, commit=True):
+        row = self.conn.execute("SELECT attempts FROM outbox WHERE id=?", (int(row_id),)).fetchone()
+        attempts = (int(row["attempts"] or 0) if row else 0) + 1
+        next_try = int(time.time() + max(0, float(delay_seconds)))
+        if version is None:
+            self.conn.execute(
+                "UPDATE outbox SET attempts=?, next_try=?, last_error=? WHERE id=?",
+                (attempts, next_try, str(error)[:300], int(row_id)))
+        else:
+            self.conn.execute(
+                "UPDATE outbox SET attempts=?, next_try=?, last_error=?, version=? WHERE id=?",
+                (attempts, next_try, str(error)[:300], int(version), int(row_id)))
+        if commit: self.conn.commit()
+        return attempts
+
+    def reject_outbox(self, row_id, error, day_date=None, commit=True):
+        """Сервер отказал окончательно (нет прав/аккаунта): повторять бессмысленно."""
+        self.conn.execute("DELETE FROM outbox WHERE id=?", (int(row_id),))
+        if day_date:
+            self.conn.execute("UPDATE days SET sync_status='rejected' WHERE date=?", (day_date,))
+        if commit: self.conn.commit()
+
+    def commit(self):
+        self.conn.commit()
+
+    def backfill_outbox(self, employee_id=""):
+        """Ставит в очередь все локальные дни, которые ещё не подтверждены сервером
+        и не одобрены руководителем (одобренные не переотправляем — их нельзя перезаписать)."""
+        rows = self.conn.execute(
+            "SELECT * FROM days WHERE sync_status!='synced' "
+            "AND (approved_at IS NULL OR approved_at='') ORDER BY date").fetchall()
+        for row in rows:
+            self.queue_day(DayEntry.from_row(row), employee_id, commit=False)
+        self.conn.commit()
+        return len(rows)
 
     def close(self):
         try: self.conn.close()

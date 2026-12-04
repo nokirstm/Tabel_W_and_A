@@ -9,6 +9,10 @@ import threading
 import requests
 
 class SyncClient:
+    # Apps Script просыпается 20-30 с: боевым командам нужен запас, опросу — нет.
+    WRITE_TIMEOUT = 30
+    POLL_TIMEOUT = 15
+
     def __init__(self, api_url, api_token, device_id_file):
         self.api_url = api_url
         self.api_token = api_token
@@ -51,10 +55,11 @@ class SyncClient:
         if employee_token:
             data["employee_token"] = employee_token
         attempts = 1 if command == "poll_commands" else 2
+        timeout = self.POLL_TIMEOUT if command == "poll_commands" else self.WRITE_TIMEOUT
         last = {"ok": False, "error": "timeout"}
         for _ in range(attempts):
             try:
-                resp = requests.post(self.api_url, json=data, timeout=15)
+                resp = requests.post(self.api_url, json=data, timeout=timeout)
                 return resp.json()
             except requests.exceptions.Timeout:
                 last = {"ok": False, "error": "timeout"}
@@ -69,7 +74,7 @@ class SyncClient:
             resp = requests.get(
                 self.api_url,
                 params={"api_token": self.api_token, "deviceId": self.device_id, "markDelivered": "1"},
-                timeout=15)
+                timeout=self.POLL_TIMEOUT)
             return resp.json()
         except requests.exceptions.Timeout:
             return {"ok": False, "error": "timeout"}

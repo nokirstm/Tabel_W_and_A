@@ -40,6 +40,9 @@ jobs:
           pip install -r windows/requirements.txt
           pip install pyinstaller
 
+      - name: Проверка зеркала core ↔ android
+        run: python tools/check_mirror.py
+
       - name: Тесты ядра
         run: |
           python test_core.py

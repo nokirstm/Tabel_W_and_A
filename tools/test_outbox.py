@@ -169,6 +169,30 @@ class OutboxTests(unittest.TestCase):
             self.assertEqual(srv.state.days[date]["version"], 7)
             self.assertEqual(self.db.day_sync_status(date), "synced")
 
+    def test_timeout_policy_write_vs_poll(self):
+        """Боевые команды ждут 30 с (сервер просыпается), опрос — 15 с."""
+        write_timeouts, poll_timeouts = [], []
+
+        def fake_post(url, json=None, timeout=15):
+            write_timeouts.append(timeout)
+            return fake_requests._DictResponse({"ok": True, "status": "synced"})
+
+        def fake_get(url, params=None, timeout=15):
+            poll_timeouts.append(timeout)
+            return fake_requests._DictResponse({"ok": True, "items": []})
+
+        original_post, original_get = fake_requests.post, fake_requests.get
+        fake_requests.post, fake_requests.get = fake_post, fake_get
+        try:
+            self.db.backfill_outbox(EMP_ID)
+            self.client.flush_outbox(self.db)
+            self.client._get_queue()
+        finally:
+            fake_requests.post, fake_requests.get = original_post, original_get
+        self.assertTrue(write_timeouts)
+        self.assertEqual(set(write_timeouts), {30})
+        self.assertEqual(poll_timeouts, [15])
+
     def test_permanent_rejection_marks_day(self):
         with self._server() as srv:
             srv.state.permanent_error = "device not linked to employee"

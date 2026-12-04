@@ -1706,6 +1706,11 @@ class TabelApp(App):
     def _flush_outbox_tick(self, _dt):
         self.flush_outbox()
 
+    def on_resume(self):
+        """Android: вернулись из фона — сразу досылаем всё, что накопилось.
+        Пока приложение свёрнуто, Clock не тикает, поэтому таймер тут не поможет."""
+        self.flush_outbox()
+
     def flush_outbox(self):
         """Досылает накопленные дни. Работа идёт в потоке, UI не блокируется."""
         if not self._sync_ready() or getattr(self, "_outbox_busy", False):

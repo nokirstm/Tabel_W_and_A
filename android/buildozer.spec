@@ -1,5 +1,5 @@
-﻿[app]
-title = РўР°Р±РµР»СЊ 2.0
+[app]
+title = Табель 2.0
 package.name = tabel
 package.domain = ru.tabel
 source.dir = .

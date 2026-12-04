@@ -26,21 +26,29 @@ SYNC_API_TOKEN = {token!r}
 '''
 
 
+def _say(text):
+    """Печать без сюрпризов кодировки: на Windows-раннере stdout бывает cp1252."""
+    try:
+        print(text)
+    except UnicodeEncodeError:
+        print(text.encode("ascii", "replace").decode("ascii"))
+
+
 def main(argv):
     url = os.environ.get("TABEL_SYNC_URL", "").strip()
     token = os.environ.get("TABEL_SYNC_TOKEN", "").strip()
     if len(argv) >= 3:
         url, token = argv[1].strip(), argv[2].strip()
     if not (url and token):
-        print("ОШИБКА: не заданы TABEL_SYNC_URL и TABEL_SYNC_TOKEN.")
-        print("Собранная программа не сможет подключиться к серверу.")
+        _say("ERROR: TABEL_SYNC_URL and TABEL_SYNC_TOKEN are not set.")
+        _say("The built program will not be able to connect to the server.")
         return 2
-    source = "переменные окружения" if len(argv) < 3 else "аргументы командной строки"
+    source = "environment" if len(argv) < 3 else "command line"
     body = TEMPLATE.format(url=url, token=token, source=source)
     for name, path in TARGETS.items():
         with open(path, "w", encoding="utf-8") as f:
             f.write(body)
-        print("создан %s" % os.path.relpath(path, ROOT))
+        _say("created %s" % os.path.relpath(path, ROOT))
     return 0
 
 

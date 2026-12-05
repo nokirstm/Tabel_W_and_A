@@ -1,10 +1,11 @@
 # -- coding: utf-8 --
-"""Табель — учёт рабочего времени и выплат. Windows (Tkinter). ВЕРСИЯ 2.0.12-outbox."""
+"""Табель — учёт рабочего времени и выплат. Windows (Tkinter). ВЕРСИЯ 2.0.13-instant-approve."""
 import os
 import sys
 import json
 import copy
 import queue
+import random
 import threading
 import traceback
 import tempfile
@@ -622,6 +623,10 @@ class App(tk.Tk):
             ui.toast(self, "Синхронизация недоступна в этой сборке", "warn"); return
         if not self._has_role_creds():
             ui.toast(self, "Нет регистрации: опрос невозможен", "warn"); return
+        if self._net_in_flight:
+            ui.toast(self, "Идёт запрос к серверу, подождите…", "warn"); return
+        self._mark_flight()
+        self._log_sync("poll", "ручной опрос очереди")
         self.sync_client.send_async("poll_commands", callback=lambda r: self.sync_queue.put(("poll", r)))
         ui.toast(self, "Опрос сервера отправлен")
 
@@ -663,7 +668,9 @@ class App(tk.Tk):
                         else: self._clear_flight()
                     elif kind == "approve_emp":
                         ev = self._employee_view
-                        if ev is not None and ev.winfo_exists(): ev.on_approve_result(rest[0], rest[1] if len(rest) > 1 else "")
+                        if ev is not None and ev.winfo_exists():
+                            ev.on_approve_result(rest[0], rest[1] if len(rest) > 1 else "",
+                                                 rest[2] if len(rest) > 2 else "")
                     elif kind == "outbox":
                         self._on_outbox_result(rest[0])
                 except Exception as ex:
@@ -677,11 +684,21 @@ class App(tk.Tk):
     def _handle_poll(self, result):
         self.sync_stats["polls"] += 1
         self._sync_last_poll = dt.datetime.now().strftime("%H:%M:%S")
+        self._clear_flight()
         if not result.get("ok"):
             err = str(result.get("error", ""))
             self._log_sync("poll", "ответ сервера: ошибка %s" % err)
-            if err in ("timeout", "no_connection"):
-                self._poll_delay = POLL_MS_BACKOFF
+            if err == "busy":
+                # Сервер занят: ждём дольше и с разбросом, чтобы клиенты не били синхронно.
+                base = POLL_MS_BACKOFF
+                try:
+                    if result.get("retry_after"):
+                        base = max(base, int(float(result["retry_after"]) * 1000))
+                except (TypeError, ValueError):
+                    pass
+                self._poll_delay = min(120000, base + random.randint(0, 3000))
+            elif err in ("timeout", "no_connection"):
+                self._poll_delay = min(120000, POLL_MS_BACKOFF + random.randint(0, 5000))
             if err not in ("no_connection", "timeout", "device not registered"): self._sync_last_error = err
             self._update_sync_panel()
             return
@@ -699,7 +716,8 @@ class App(tk.Tk):
             self._log_sync("item", json.dumps(item, ensure_ascii=False)[:600])
             try:
                 if self.role == "manager":
-                    if cmd in ("employee_day_updated", "employee_payment_received"): manager_news += 1
+                    if cmd in ("employee_day_updated", "employee_payment_received",
+                               "employee_payment_updated"): manager_news += 1
                     continue
                 if cmd == "day_updated":
                     if self._apply_day_updated(payload):
@@ -2192,23 +2210,38 @@ class EmployeeView(tk.Frame):
         if not rec or rec["entry"].is_empty: return
         if rec["approved_at"]:
             ui.toast(self.app, "День уже одобрен", "warn"); return
+        if rec.get("_approving"):
+            return  # запрос уже в пути — второй клик не нужен
         mgr_id = self.app.db.get("manager_id", "")
         mgr_tok = self.app.db.get("manager_token", "")
         if not (mgr_id and mgr_tok):
             ui.toast(self.app, "Нет данных руководителя", "err"); return
+        # Оптимистично: галочка появляется сразу, отправка идёт в фоне.
+        # Если сервер откажет — вернём прежнее состояние и покажем причину.
+        prev = rec.get("approved_at", "")
+        rec["_approving"] = True
+        rec["approved_at"] = dt.datetime.now().isoformat()
+        self.refresh_week()
+        ui.toast(self.app, "Одобрено — отправляю на сервер…")
         self.app.sync_client.send_async("approve_employee_day", mgr_id, mgr_tok, self.emp["employee_id"], date, rec["version"],
-                                        callback=lambda r, d=date: self.app.sync_queue.put(("approve_emp", r, d)))
+                                        callback=lambda r, d=date, p=prev: self.app.sync_queue.put(("approve_emp", r, d, p)))
 
-    def on_approve_result(self, result, date):
+    def on_approve_result(self, result, date, prev=""):
+        rec = self.state.get(date)
+        if rec is not None:
+            rec.pop("_approving", None)
         if result.get("ok") and result.get("status") == "synced":
-            rec = self.state.get(date)
             if rec: rec["approved_at"] = dt.datetime.now().isoformat()
             ui.toast(self.app, "День одобрен ✓ — команда ушла на устройство сотрудника")
             self.refresh_week()
         elif result.get("ok") and result.get("status") == "conflict":
+            if rec: rec["approved_at"] = prev
+            self.refresh_week()
             ui.toast(self.app, "Сервер отклонил одобрение: запись новее. Обновляю данные с сервера…", "warn")
             self.request_state()
         else:
+            if rec: rec["approved_at"] = prev
+            self.refresh_week()
             ui.toast(self.app, "Ошибка одобрения: %s" % result.get("error"), "err")
 
     # --------------------------------------------------- график и печать

@@ -532,6 +532,20 @@ class Storage:
         self.conn.commit()
         return len(rows)
 
+    def force_backfill_outbox(self, employee_id=""):
+        """Переотправка всех локальных дней, кроме одобренных. Нужна, если день
+        ошибочно помечен отправленным, а на сервере его нет."""
+        rows = self.conn.execute(
+            "SELECT * FROM days WHERE (approved_at IS NULL OR approved_at='') "
+            "ORDER BY date").fetchall()
+        for row in rows:
+            entry = DayEntry.from_row(row)
+            self.set_day_version(entry.date, int(entry.version or 1) + 1)
+            entry.version = int(entry.version or 1) + 1
+            self.queue_day(entry, employee_id, commit=False)
+        self.conn.commit()
+        return len(rows)
+
     def close(self):
         try: self.conn.close()
         except Exception: pass

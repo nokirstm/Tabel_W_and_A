@@ -1,5 +1,5 @@
 # -- coding: utf-8 --
-"""Табель — учёт рабочего времени и выплат. Windows (Tkinter). ВЕРСИЯ 2.0.15-dpi."""
+"""Табель — учёт рабочего времени и выплат. Windows (Tkinter). ВЕРСИЯ 2.0.16-dpi-fix."""
 import os
 import sys
 import json
@@ -530,6 +530,33 @@ class App(tk.Tk):
         if SYNC_AVAILABLE and not self._has_role_creds():
             self.after(600, self.open_registration)
 
+    def _window_dpi(self):
+        """Фактический DPI окна. winfo_fpixels на Windows часто возвращает 96
+        даже при масштабе 125–150%, поэтому спрашиваем Windows напрямую."""
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                dpi = ctypes.windll.user32.GetDpiForWindow(self.winfo_id())
+                if dpi and int(dpi) > 0:
+                    return float(dpi)
+            except Exception:
+                pass
+            try:
+                import ctypes
+                dc = ctypes.windll.user32.GetDC(0)
+                try:
+                    dpi = ctypes.windll.gdi32.GetDeviceCaps(dc, 88)  # LOGPIXELSX
+                finally:
+                    ctypes.windll.user32.ReleaseDC(0, dc)
+                if dpi and int(dpi) > 0:
+                    return float(dpi)
+            except Exception:
+                pass
+        try:
+            return float(self.winfo_fpixels("1i"))
+        except Exception:
+            return 96.0
+
     def _resolve_ui_scale(self):
         """Приоритет: переменная окружения → сохранённый выбор → DPI системы."""
         env = os.environ.get("TABEL_UI_SCALE", "").strip()
@@ -540,11 +567,7 @@ class App(tk.Tk):
         if saved != "auto":
             try: return float(saved.replace(",", "."))
             except ValueError: pass
-        try:
-            dpi = float(self.winfo_fpixels("1i"))
-        except Exception:
-            dpi = 96.0
-        return max(1.0, min(2.0, dpi / 96.0))
+        return max(1.0, min(2.0, self._window_dpi() / 96.0))
 
     def _apply_ui_scale(self):
         global FONT, F_H1, F_H2, F_BODY, F_BODY_B, F_SMALL, F_BIG_NUM, F_GIANT
@@ -1190,8 +1213,27 @@ class App(tk.Tk):
         else:
             ui.toast(self, "Все записи уже отправлены")
 
+    def resend_all_days(self):
+        """Принудительная переотправка: даже дни, помеченные отправленными."""
+        if not self._employee_sync_ready():
+            ui.toast(self, "Нет регистрации сотрудника — отправка невозможна", "warn"); return
+        if self._outbox_busy:
+            ui.toast(self, "Отправка уже идёт, подождите…"); return
+        if not messagebox.askyesno(
+                "Переотправить все дни",
+                "Отправить на сервер все локальные дни заново?\n\n"
+                "Одобренные руководителем дни не затрагиваются. "
+                "Неодобренные дни будут перезаписаны локальной версией."):
+            return
+        added = self.db.force_backfill_outbox(self.db.get("employee_id", ""))
+        self._log_sync("outbox", "принудительная переотправка: дней %d" % added)
+        if self.kick_outbox():
+            ui.toast(self, "Переотправка запущена: %d дней" % added)
+        else:
+            ui.toast(self, "Нечего отправлять")
+
     def _build_header(self):
-        head = tk.Frame(self, bg=T["accent"], height=74)
+        head = tk.Frame(self, bg=T["accent"], height=ui.px(74))
         head.pack(fill="x")
         head.pack_propagate(False)
         left = tk.Frame(head, bg=T["accent"])
@@ -1205,11 +1247,13 @@ class App(tk.Tk):
         self.lbl_today.pack(anchor="e", pady=(16, 0))
         today = dt.date.today()
         self.lbl_today.config(text="Сегодня: %s, %d %s %d" % (WEEKDAYS_RU[today.weekday()], today.day, MONTHS_RU[today.month - 1].lower(), today.year))
-        self.lbl_week_head = tk.Label(right, bg=T["accent"], fg="#DCEBF8", font=F_SMALL)
-        self.lbl_week_head.pack(anchor="e")
-        lbl_scale = tk.Label(right, text="Масштаб интерфейса", bg=T["accent"], fg="#DCEBF8",
+        row2 = tk.Frame(right, bg=T["accent"])
+        row2.pack(anchor="e")
+        self.lbl_week_head = tk.Label(row2, bg=T["accent"], fg="#DCEBF8", font=F_SMALL)
+        self.lbl_week_head.pack(side="left")
+        lbl_scale = tk.Label(row2, text="   •   Масштаб", bg=T["accent"], fg="#DCEBF8",
                              font=F_SMALL, cursor="hand2")
-        lbl_scale.pack(anchor="e", pady=(4, 0))
+        lbl_scale.pack(side="left")
         lbl_scale.bind("<Button-1>", lambda e: self.open_scale_dialog())
 
     def _build_manager_ui(self):
@@ -1553,6 +1597,7 @@ class App(tk.Tk):
         ttk.Button(rowb, text="Восстановить аккаунт", style="Ghost.TButton", command=self.open_restore).pack(side="left", padx=(8, 0))
         ttk.Button(rowb, text="Опросить сейчас", style="Ghost.TButton", command=self._poll_now).pack(side="left", padx=(8, 0))
         ttk.Button(rowb, text="Отправить всё на сервер", style="Ghost.TButton", command=self.send_all_days).pack(side="left", padx=(8, 0))
+        ttk.Button(rowb, text="Переотправить все дни", style="Ghost.TButton", command=self.resend_all_days).pack(side="left", padx=(8, 0))
         self.lbl_outbox = tk.Label(b5, text="", bg=T["surface"], fg=T["text_muted"], font=F_SMALL, anchor="w")
         self.lbl_outbox.pack(fill="x", pady=(6, 0))
         self.load_settings()
@@ -1687,6 +1732,8 @@ class App(tk.Tk):
         self.db.save_day(e)
         if can_send:
             self.db.queue_day(e, self.db.get("employee_id", ""))
+            self._log_sync("save", "день %s сохранён, версия %s, в очереди %d"
+                           % (e.date, e.version, self.db.outbox_size()))
             self.kick_outbox()
         self.lbl_saved.config(text="● сохранено " + dt.datetime.now().strftime("%H:%M:%S"))
         ui.toast(self, "День %02d.%02d сохранён — %s%s" % (

@@ -204,6 +204,14 @@ class OutboxTests(unittest.TestCase):
                         self.db.conn.execute("SELECT sync_status FROM days")]
             self.assertTrue(all(s == "rejected" for s in statuses))
 
+    def test_force_resend_includes_synced_but_not_approved(self):
+        self.db.mark_approved("2026-10-19")              # одобрен и synced
+        self.db.set_day_sync_status("2026-10-20", "synced")  # ошибочно помечен отправленным
+        queued = self.db.force_backfill_outbox(EMP_ID)
+        self.assertEqual(queued, self.days - 1)
+        self.assertIsNone(self.db.outbox_by_key("2026-10-19"))
+        self.assertIsNotNone(self.db.outbox_by_key("2026-10-20"))
+
     def test_approved_days_are_not_requeued(self):
         self.db.mark_approved("2026-10-19")
         self.assertEqual(self.db.backfill_outbox(EMP_ID), self.days - 1)

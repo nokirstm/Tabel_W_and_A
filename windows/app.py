@@ -1,5 +1,5 @@
 # -- coding: utf-8 --
-"""Табель — учёт рабочего времени и выплат. Windows (Tkinter). ВЕРСИЯ 2.0.17-scale."""
+"""Табель — учёт рабочего времени и выплат. Windows (Tkinter). ВЕРСИЯ 2.0.18-cleanup."""
 import os
 import sys
 import json
@@ -14,6 +14,8 @@ import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+APP_VERSION = "2.0.18-cleanup"
+
 for p in (HERE, os.path.join(HERE, "..", "core"), os.path.join(HERE, "core")):
     if os.path.isdir(p) and p not in sys.path:
         sys.path.insert(0, p)
@@ -506,8 +508,9 @@ class App(tk.Tk):
         self._sync_last_poll = "ещё не было"
         self.sync_log_path = os.path.join(os.path.dirname(self.db.path), "sync_log.txt")
         self._list_disk_path = os.path.join(os.path.dirname(self.db.path), "list_cache.json")
-        self._log_sync("start", "приложение запущено; device_id=%s; creds=%s"
-                       % (self.sync_client.device_id if self.sync_client else "-", bool(self._has_role_creds())))
+        dev = self.sync_client.device_id[:8] + "…" if self.sync_client else "-"
+        self._log_sync("start", "приложение запущено; версия %s; устройство=%s; регистрация=%s"
+                       % (APP_VERSION, dev, "да" if self._has_role_creds() else "нет"))
 
         # Масштаб интерфейса считаем до сборки виджетов: шрифты, отступы,
         # ширины колонок и размеры окна должны быть уже согласованы.
@@ -855,7 +858,9 @@ class App(tk.Tk):
         for item in items:
             cmd = item.get("command")
             payload = item.get("payload") or {}
-            self._log_sync("item", json.dumps(item, ensure_ascii=False)[:600])
+            # В журнал — только служебные поля: без имён, описаний работ и токенов.
+            self._log_sync("item", "команда %s, дата/неделя %s"
+                           % (cmd, payload.get("date") or payload.get("week_id") or "-"))
             try:
                 if self.role == "manager":
                     if cmd in ("employee_day_updated", "employee_payment_received",
@@ -1241,7 +1246,8 @@ class App(tk.Tk):
         left.pack(side="left", padx=22)
         tk.Label(left, text="ТАБЕЛЬ 2.0", bg=T["accent"], fg="white", font=(FONT, ui.px(18), "bold")).pack(anchor="w", pady=(ui.px(14), 0))
         role_text = "Руководитель" if self.role == "manager" else "Сотрудник"
-        tk.Label(left, text="учёт рабочего времени и выплат   •   режим: %s" % role_text, bg=T["accent"], fg="#DCEBF8", font=F_SMALL).pack(anchor="w")
+        tk.Label(left, text="учёт рабочего времени и выплат   •   режим: %s   •   v%s"
+                 % (role_text, APP_VERSION), bg=T["accent"], fg="#DCEBF8", font=F_SMALL).pack(anchor="w")
         right = tk.Frame(head, bg=T["accent"])
         right.pack(side="right", padx=22)
         self.lbl_today = tk.Label(right, bg=T["accent"], fg="white", font=(FONT, ui.px(11), "bold"))

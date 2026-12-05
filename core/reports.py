@@ -28,7 +28,7 @@ FONT_BOLD_CANDIDATES = [
 
 HEADERS = ["Дата", "День", "Время работы", "Кол-во часов", "Доп. время", "Доп. часы",
            "Объём и качество произведённых работ", "Оплата за день", "Доп. работы",
-           "Премия", "Итого к выплате"]
+           "Премия", "Штраф", "Итого к выплате"]
 
 
 def _row(e):
@@ -53,6 +53,7 @@ def _row(e):
         round(e.day_pay) if e.day_pay else "",
         round(e.extra_pay) if e.extra_pay else "",
         round(e.bonus) if e.bonus else "",
+        -round(e.penalty) if e.penalty_on and e.penalty else "",
         round(e.total_pay) if e.total_pay else "",
     ]
 
@@ -115,7 +116,7 @@ def export_xlsx(path, title, days, meta=None):
             return
         vals = ["", "", "Итого за неделю", fmt_hm_short(t.work_min), "",
                 fmt_hm_short(t.extra_min), "отработано дней: %d" % t.worked_days,
-                round(t.day_pay), round(t.extra_pay), round(t.bonus), round(t.total_pay)]
+                round(t.day_pay), round(t.extra_pay), round(t.bonus), -round(t.penalty), round(t.total_pay)]
         for i, v in enumerate(vals, 1):
             c = ws.cell(row=r, column=i, value=v)
             c.fill = week_fill
@@ -147,7 +148,7 @@ def export_xlsx(path, title, days, meta=None):
     t = Totals(days)
     vals = ["", "", "ВСЕГО", fmt_hm_short(t.work_min), "", fmt_hm_short(t.extra_min),
             "отработано дней: %d, всего %s" % (t.worked_days, fmt_hm_short(t.total_min)),
-            round(t.day_pay), round(t.extra_pay), round(t.bonus), round(t.total_pay)]
+            round(t.day_pay), round(t.extra_pay), round(t.bonus), -round(t.penalty), round(t.total_pay)]
     for i, v in enumerate(vals, 1):
         c = ws.cell(row=r, column=i, value=v)
         c.fill = total_fill
@@ -245,7 +246,7 @@ def export_pdf(path, title, days, meta=None):
         data.append(["", "", "Итого за неделю", fmt_hm_short(t.work_min), "",
                      fmt_hm_short(t.extra_min), "отработано дней: %d" % t.worked_days,
                      "%d" % round(t.day_pay), "%d" % round(t.extra_pay),
-                     "%d" % round(t.bonus), "%d" % round(t.total_pay)])
+                     "%d" % round(t.bonus), "%d" % round(t.penalty), "%d" % round(t.total_pay)])
         styles.append(("BACKGROUND", (0, ri), (-1, ri), colors.HexColor("#E3EDF7")))
         styles.append(("FONTNAME", (0, ri), (-1, ri), fb))
         ri += 1
@@ -272,12 +273,12 @@ def export_pdf(path, title, days, meta=None):
                  "отработано дней: %d, всего %s" % (t.worked_days,
                                                     fmt_hm_short(t.total_min)),
                  "%d" % round(t.day_pay), "%d" % round(t.extra_pay),
-                 "%d" % round(t.bonus), "%d" % round(t.total_pay)])
+                 "%d" % round(t.bonus), "%d" % round(t.penalty), "%d" % round(t.total_pay)])
     styles += [("BACKGROUND", (0, ri), (-1, ri), colors.HexColor("#C9DFF2")),
                ("FONTNAME", (0, ri), (-1, ri), fb),
                ("FONTSIZE", (0, ri), (-1, ri), 9)]
 
-    widths = [17, 10, 30, 17, 26, 15, 88, 22, 21, 16, 24]
+    widths = [17, 10, 30, 17, 26, 15, 88, 22, 21, 16, 16, 24]
     total_w = sum(widths)
     avail = landscape(A4)[0] - 20 * mm
     col_w = [w / total_w * avail for w in widths]
@@ -305,6 +306,7 @@ def export_text(days, title, meta=None):
                                   fmt_hm_short(e.work_min))
         if e.extra_min:
             s += " +доп %s" % fmt_hm_short(e.extra_min)
+        s += " | штраф: -%d р." % round(e.penalty) if e.penalty_on and e.penalty else ""
         s += " = %d р." % round(e.total_pay)
         lines.append(s)
         if e.works:
@@ -315,5 +317,6 @@ def export_text(days, title, meta=None):
                                                   fmt_hm_short(t.extra_min)),
               "Оплата: %d + доп %d + премия %d" % (round(t.day_pay), round(t.extra_pay),
                                                    round(t.bonus)),
+              "ШТРАФЫ: -%d руб." % round(t.penalty),
               "ИТОГО: %d руб." % round(t.total_pay)]
     return "\n".join(lines)

@@ -1,5 +1,5 @@
 # -- coding: utf-8 --
-"""Табель — учёт рабочего времени и выплат. Windows (Tkinter). ВЕРСИЯ 2.0.13-instant-approve."""
+"""Табель — учёт рабочего времени и выплат. Windows (Tkinter). ВЕРСИЯ 2.0.14-card-states."""
 import os
 import sys
 import json
@@ -52,6 +52,7 @@ APPROVED_COLOR = "#249d07"
 POLL_MS = 30000
 POLL_MS_BACKOFF = 60000
 OUTBOX_MS = 60000
+STATE_TIMEOUT_MS = 25000
 QUEUE_MS = 100
 
 WEEK_COLS = ("wd", "date", "time", "hours", "xtime", "xhours", "works",
@@ -2068,7 +2069,26 @@ class EmployeeView(tk.Frame):
         self._build_set_tab()
         self.request_state()
 
-    def close(self): self.app.close_employee_view()
+    def close(self):
+        self._cancel_state_timer()
+        self.app.close_employee_view()
+
+    def _cancel_state_timer(self):
+        aid = getattr(self, "_state_timer", None)
+        if aid:
+            try: self.after_cancel(aid)
+            except Exception: pass
+        self._state_timer = None
+
+    def _state_timeout(self):
+        self._state_timer = None
+        if not self.winfo_exists(): return
+        if getattr(self, "_state_status", "") != "loading": return
+        self._state_status = "timeout"
+        if getattr(self, "lbl_state", None) is not None:
+            self.lbl_state.config(
+                text="Сервер не ответил за %d с. Нажмите «Обновить с сервера»." % (STATE_TIMEOUT_MS // 1000),
+                fg=T["warn"])
 
     def request_state(self, auto=False):
         mgr_id = self.app.db.get("manager_id", "")
@@ -2078,24 +2098,53 @@ class EmployeeView(tk.Frame):
             if self._state_retried: return
             self._state_retried = True
         self.app._mark_flight()
+        self._state_status = "loading"
         if getattr(self, "lbl_state", None) is not None:
-            self.lbl_state.config(text="Загрузка данных сотрудника…")
+            self.lbl_state.config(text="Загрузка данных сотрудника…", fg=T["text_muted"])
+        self._cancel_state_timer()
+        try:
+            self._state_timer = self.after(STATE_TIMEOUT_MS, self._state_timeout)
+        except Exception:
+            self._state_timer = None
+        self.app._log_sync("state", "запрос состояния employee=%s" % str(self.emp.get("employee_id", ""))[:8])
         self.app.sync_client.send_async("fetch_employee_state", mgr_id, mgr_tok, self.emp["employee_id"],
                                         callback=lambda r: self.app.sync_queue.put(("emp_state", r)))
 
+    def _update_state_hint(self):
+        """Понятный текст вместо пустоты: пустая неделя, нет данных вообще."""
+        if getattr(self, "_state_status", "ok") != "ok": return
+        if getattr(self, "lbl_state", None) is None: return
+        filled = [e for e in self._week_entries() if not e.is_empty]
+        if filled:
+            self.lbl_state.config(text="", fg=T["text_muted"])
+        elif self.state:
+            self.lbl_state.config(
+                text="На этой неделе записей нет. У сотрудника есть записи в другие недели.",
+                fg=T["text_muted"])
+        else:
+            self.lbl_state.config(
+                text="Записей нет: сотрудник ещё не отправлял дни на сервер.",
+                fg=T["text_muted"])
+
     def apply_state(self, result):
+        self._cancel_state_timer()
         self.app._clear_flight()
         if not result.get("ok"):
             err = str(result.get("error", ""))
+            self._state_status = "error"
             if getattr(self, "lbl_state", None) is not None:
-                self.lbl_state.config(text="Ошибка загрузки данных: %s" % err)
+                self.lbl_state.config(text="Ошибка загрузки: %s. Нажмите «Обновить с сервера»." % err,
+                                      fg=T["danger"])
+            self.app._log_sync("state", "ошибка: %s" % err)
             if err in ("timeout", "no_connection"):
                 self.after(4000, lambda: self.request_state(auto=True))
             else:
                 ui.toast(self.app, "Ошибка загрузки данных сотрудника: %s" % err, "err")
             return
+        self._state_status = "ok"
+        self._state_retried = False
         if getattr(self, "lbl_state", None) is not None:
-            self.lbl_state.config(text="")
+            self.lbl_state.config(text="", fg=T["text_muted"])
         self._meta = result
         self.state = {}
         for item in result.get("timesheet_state", []) or []:
@@ -2121,6 +2170,7 @@ class EmployeeView(tk.Frame):
         self.refresh_week()
         self.refresh_hist()
         self.refresh_set()
+        self.app._log_sync("state", "состояние: дней=%d, выплат=%d" % (len(self.state), len(self.payments)))
 
     def _build_week_tab(self):
         root = self.tab_week
@@ -2203,6 +2253,7 @@ class EmployeeView(tk.Frame):
             self.lbl_week_pay.config(text="Одобрено дней: %d из %d   •   Дата получения ЗП: %s   •   Подпись: %s%s"
                                      % (appr_n, len(filled), rec_date or "—", sig, "   •   неделя неизменяема" if closed else ""),
                                      fg=APPROVED_COLOR if closed else T["text"])
+        self._update_state_hint()
 
     def _approve_date(self, date):
         if self.archived: return
@@ -2223,6 +2274,7 @@ class EmployeeView(tk.Frame):
         rec["approved_at"] = dt.datetime.now().isoformat()
         self.refresh_week()
         ui.toast(self.app, "Одобрено — отправляю на сервер…")
+        self.app._log_sync("approve", "запрос date=%s v=%s" % (date, rec["version"]))
         self.app.sync_client.send_async("approve_employee_day", mgr_id, mgr_tok, self.emp["employee_id"], date, rec["version"],
                                         callback=lambda r, d=date, p=prev: self.app.sync_queue.put(("approve_emp", r, d, p)))
 
@@ -2230,6 +2282,8 @@ class EmployeeView(tk.Frame):
         rec = self.state.get(date)
         if rec is not None:
             rec.pop("_approving", None)
+        self.app._log_sync("approve", "ответ date=%s status=%s error=%s"
+                           % (date, result.get("status") or "-", result.get("error") or "-"))
         if result.get("ok") and result.get("status") == "synced":
             if rec: rec["approved_at"] = dt.datetime.now().isoformat()
             ui.toast(self.app, "День одобрен ✓ — команда ушла на устройство сотрудника")
@@ -2237,7 +2291,12 @@ class EmployeeView(tk.Frame):
         elif result.get("ok") and result.get("status") == "conflict":
             if rec: rec["approved_at"] = prev
             self.refresh_week()
-            ui.toast(self.app, "Сервер отклонил одобрение: запись новее. Обновляю данные с сервера…", "warn")
+            try: current = int(result.get("current_version") or 0)
+            except (TypeError, ValueError): current = 0
+            if current <= 0:
+                ui.toast(self.app, "Запись ещё не дошла до сервера — попросите сотрудника отправить день.", "warn")
+            else:
+                ui.toast(self.app, "Сервер отклонил одобрение: запись новее. Обновляю данные с сервера…", "warn")
             self.request_state()
         else:
             if rec: rec["approved_at"] = prev

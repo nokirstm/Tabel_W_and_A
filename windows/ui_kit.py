@@ -39,7 +39,7 @@ def set_scale(scale):
         value = float(scale)
     except (TypeError, ValueError):
         value = 1.0
-    S = max(0.8, min(2.5, value))
+    S = max(0.6, min(2.5, value))
     F_H1 = (FONT, px(_BASE["H1"]), "bold")
     F_H2 = (FONT, px(_BASE["H2"]), "bold")
     F_BODY = (FONT, px(_BASE["BODY"]))

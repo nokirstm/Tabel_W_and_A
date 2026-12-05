@@ -1,5 +1,5 @@
 # -- coding: utf-8 --
-"""Табель — учёт рабочего времени и выплат. Windows (Tkinter). ВЕРСИЯ 2.0.16-dpi-fix."""
+"""Табель — учёт рабочего времени и выплат. Windows (Tkinter). ВЕРСИЯ 2.0.17-scale."""
 import os
 import sys
 import json
@@ -567,7 +567,8 @@ class App(tk.Tk):
         if saved != "auto":
             try: return float(saved.replace(",", "."))
             except ValueError: pass
-        return max(1.0, min(2.0, self._window_dpi() / 96.0))
+        # Авто только уменьшает: на 125–150% DPI базовые кегли и так крупные.
+        return max(0.7, min(1.0, self._window_dpi() / 96.0))
 
     def _apply_ui_scale(self):
         global FONT, F_H1, F_H2, F_BODY, F_BODY_B, F_SMALL, F_BIG_NUM, F_GIANT
@@ -583,8 +584,8 @@ class App(tk.Tk):
         HIST_WIDTHS_MGR = tuple(ui.px(v) for v in _HIST_WIDTHS_MGR_BASE)
 
         sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
-        w = min(ui.px(1180), int(sw * 0.94))
-        h = min(ui.px(760), int(sh * 0.90))
+        w = min(max(ui.px(1180), 1100), int(sw * 0.94))
+        h = min(max(ui.px(760), 700), int(sh * 0.90))
         w = max(ui.px(900), w)
         h = max(ui.px(600), h)
         self.geometry("%dx%d+%d+%d" % (w, h, max(0, (sw - w) // 2), max(0, (sh - h) // 2)))
@@ -619,13 +620,13 @@ class App(tk.Tk):
         pad.pack(fill="both", padx=18, pady=16)
         tk.Label(pad, text="Масштаб интерфейса", bg=T["surface"], fg=T["accent_dark"],
                  font=ui.F_H2).pack(anchor="w")
-        tk.Label(pad, text="«Авто» подстраивается под масштаб Windows. Изменение применится "
-                           "после перезапуска программы.",
+        tk.Label(pad, text="«Авто» подстраивается под масштаб Windows, но не увеличивает "
+                           "интерфейс выше 100%. Изменение применится после перезапуска.",
                  bg=T["surface"], fg=T["text_muted"], font=ui.F_SMALL,
                  wraplength=380, justify="left").pack(anchor="w", pady=(4, 10))
         var = tk.StringVar(value=str(self.db.get("ui_scale", "auto") or "auto"))
-        for value, label in (("auto", "Авто (по DPI системы)"), ("1", "100%"),
-                             ("1.25", "125%"), ("1.5", "150%")):
+        for value, label in (("auto", "Авто (по DPI, не больше 100%)"), ("1", "100%"),
+                             ("0.9", "90%"), ("0.8", "80%"), ("0.7", "70%")):
             tk.Radiobutton(pad, text=label, value=value, variable=var, bg=T["surface"],
                            fg=T["text"], activebackground=T["surface"], font=ui.F_BODY,
                            anchor="w", selectcolor=T["surface"]).pack(fill="x")
@@ -2354,7 +2355,7 @@ class EmployeeView(tk.Frame):
         ttk.Button(bar, text="Распечатать график", style="Ghost.TButton", command=self.print_chart).pack(side="right", padx=4)
         ttk.Button(bar, text="Показать график", style="Ghost.TButton", command=self.show_chart).pack(side="right", padx=4)
         if not self.archived:
-            tk.Label(bar, text="Клик по квадрату в колонке «Одобрено» = одобрить день", bg=T["surface"], fg=T["text_muted"], font=F_SMALL).pack(side="right", padx=14)
+            tk.Label(bar, text="Клик по квадрату = одобрить", bg=T["surface"], fg=T["text_muted"], font=F_SMALL).pack(side="right", padx=8)
         else:
             tk.Label(bar, text="Режим архива: только чтение", bg=T["surface"], fg=T["text_muted"], font=F_SMALL).pack(side="right", padx=14)
         self.lbl_state = tk.Label(root, text="Загрузка данных сотрудника…",

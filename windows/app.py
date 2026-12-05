@@ -1,5 +1,5 @@
 # -- coding: utf-8 --
-"""Табель — учёт рабочего времени и выплат. Windows (Tkinter). ВЕРСИЯ 2.0.18-cleanup."""
+"""Табель — учёт рабочего времени и выплат. Windows (Tkinter). ВЕРСИЯ 2.0.19-account-guard."""
 import os
 import sys
 import json
@@ -14,7 +14,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-APP_VERSION = "2.0.18-cleanup"
+APP_VERSION = "2.0.19-account-guard"
 
 for p in (HERE, os.path.join(HERE, "..", "core"), os.path.join(HERE, "core")):
     if os.path.isdir(p) and p not in sys.path:
@@ -937,11 +937,32 @@ class App(tk.Tk):
         self.db.set_received(monday, pay_date)
         return True
 
+    def _reset_local_data_for_new_account(self, reason):
+        """Перед регистрацией НОВОГО аккаунта убираем дни и очередь прежнего:
+        иначе они уйдут на сервер под новым employee_id (так записи Ани
+        оказались у Александры). Копия дней сохраняется в файл."""
+        days = 0
+        try: days = self.db.count_days()
+        except Exception: pass
+        pending = self.db.outbox_size()
+        if days <= 0 and pending <= 0:
+            return False
+        path = os.path.join(os.path.dirname(self.db.path), "days-before-%s.json" % reason)
+        try:
+            self.db.export_days_backup(path)
+        except Exception:
+            path = ""
+        self.db.wipe_account_data()
+        self._log_sync("account", "новый аккаунт (%s): дней %d, очередь %d очищены; копия: %s"
+                       % (reason, days, pending, path or "не создана"))
+        return True
+
     def _on_create_result(self, result, name):
         dlg = self._reg_dialog
         if result.get("ok") and result.get("employee_id"):
             emp_id = str(result.get("employee_id", ""))
             emp_tok = str(result.get("employee_token", ""))
+            self._reset_local_data_for_new_account("employee")
             self.db.set("role", "employee"); self.role = "employee"
             self.db.set("employee_id", emp_id); self.db.set("employee_token", emp_tok); self.db.set("secret_key", emp_tok)
             if name and not self.db.get("employee", ""): self.db.set("employee", name)
@@ -967,6 +988,7 @@ class App(tk.Tk):
         if result.get("ok") and result.get("manager_id"):
             mgr_id = str(result.get("manager_id", ""))
             mgr_tok = str(result.get("manager_token", ""))
+            self._reset_local_data_for_new_account("manager")
             self.db.set("role", "manager"); self.role = "manager"
             self.db.set("manager_id", mgr_id); self.db.set("manager_token", mgr_tok)
             if name: self.db.set("employee", name)
@@ -1123,6 +1145,8 @@ class App(tk.Tk):
         dlg = self._reg_dialog
         if result.get("ok") and result.get("status") == "unlinked":
             self._log_sync("unlink", "компьютер отвязан от старого аккаунта (роль: %s)" % self.role)
+            # Недосланные команды старого аккаунта не должны уйти новому.
+            self.db.clear_outbox()
             if dlg is not None and dlg.winfo_exists():
                 dlg.lbl_err.config(text="Компьютер отвязан от старого аккаунта. Теперь можно регистрировать новую роль.", fg=APPROVED_COLOR)
                 dlg.btn_ok.config(state="normal")
@@ -1218,6 +1242,27 @@ class App(tk.Tk):
             ui.toast(self, "Отправка запущена: %d записей" % max(added, self.db.outbox_size()))
         else:
             ui.toast(self, "Все записи уже отправлены")
+
+    def clear_local_days(self):
+        """Очистка локальных записей без смены аккаунта (например, если на ПК
+        остались дни предыдущего сотрудника). Сервер и учётная запись не трогаются."""
+        if not messagebox.askyesno(
+                "Очистить записи на этом ПК",
+                "Удалить все записи с этого компьютера?\n\n"
+                "Будет сохранена резервная копия в папке данных. "
+                "Учётная запись и данные на сервере не изменятся."):
+            return
+        path = os.path.join(os.path.dirname(self.db.path), "days-manual-clear.json")
+        try:
+            self.db.export_days_backup(path)
+        except Exception:
+            path = ""
+        days = self.db.count_days()
+        self.db.wipe_account_data()
+        self._log_sync("account", "локальные записи очищены вручную: дней %d, копия %s"
+                       % (days, path or "не создана"))
+        self.refresh_week(); self.refresh_history(); self.load_date(self.current)
+        ui.toast(self, "Записи на этом ПК очищены, копия сохранена")
 
     def resend_all_days(self):
         """Принудительная переотправка: даже дни, помеченные отправленными."""
@@ -1605,6 +1650,7 @@ class App(tk.Tk):
         ttk.Button(rowb, text="Опросить сейчас", style="Ghost.TButton", command=self._poll_now).pack(side="left", padx=(8, 0))
         ttk.Button(rowb, text="Отправить всё на сервер", style="Ghost.TButton", command=self.send_all_days).pack(side="left", padx=(8, 0))
         ttk.Button(rowb, text="Переотправить все дни", style="Ghost.TButton", command=self.resend_all_days).pack(side="left", padx=(8, 0))
+        ttk.Button(rowb, text="Очистить записи на ПК", style="Danger.TButton", command=self.clear_local_days).pack(side="left", padx=(8, 0))
         self.lbl_outbox = tk.Label(b5, text="", bg=T["surface"], fg=T["text_muted"], font=F_SMALL, anchor="w")
         self.lbl_outbox.pack(fill="x", pady=(6, 0))
         self.load_settings()

@@ -212,6 +212,24 @@ class OutboxTests(unittest.TestCase):
         self.assertIsNone(self.db.outbox_by_key("2026-10-19"))
         self.assertIsNotNone(self.db.outbox_by_key("2026-10-20"))
 
+    def test_queue_rows_of_previous_account_are_not_sent(self):
+        """После смены аккаунта старая очередь не должна уйти новому сотруднику."""
+        entry = self.db.load_day("2026-10-19")
+        self.db.queue_day(entry, "previous-employee")
+        with self._server() as srv:
+            res = self.client.flush_outbox(self.db)
+            self.assertEqual(srv.state.received, [])
+            self.assertEqual(res["sent"], 0)
+            self.assertEqual(self.db.outbox_size(), 0)
+
+    def test_wipe_account_data_clears_days_queue_and_payments(self):
+        self.db.set_received(dt.date(2026, 10, 19), "2026-10-25")
+        self.db.queue_day(self.db.load_day("2026-10-19"), EMP_ID)
+        self.db.wipe_account_data()
+        self.assertEqual(self.db.count_days(), 0)
+        self.assertEqual(self.db.outbox_size(), 0)
+        self.assertEqual(self.db.received_on(dt.date(2026, 10, 19)), "")
+
     def test_approved_days_are_not_requeued(self):
         self.db.mark_approved("2026-10-19")
         self.assertEqual(self.db.backfill_outbox(EMP_ID), self.days - 1)

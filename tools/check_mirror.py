@@ -14,6 +14,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PAIRS = [
     ("core/timecard_core.py", "android/timecard_core.py"),
     ("core/sync_client.py", "android/sync_client.py"),
+    ("core/reports.py", "android/reports.py"),
 ]
 
 

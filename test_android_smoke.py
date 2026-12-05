@@ -63,8 +63,9 @@ def run(dtx):
     app.s_set.f_rate.input.text = "250"
     app.s_set.f_emp.input.text = "Иванов И. И."
     app.s_set.save()
-    print("экран НАСТРОЙКИ: ставка", app.db.get("rate"), "| работник",
-          app.db.get("employee"))
+    # CodeQL: не печатаем персональные данные, только факт их наличия.
+    print("экран НАСТРОЙКИ: ставка задана:", bool(app.db.get("rate")),
+          "| работник указан:", bool(app.db.get("employee")))
 
     txt = M.reports.export_text(app.db.week_days(dt.date(2026, 8, 17)), "Неделя")
     print("отчёт «поделиться»:", txt.splitlines()[-1])

@@ -1,5 +1,5 @@
 # -- coding: utf-8 --
-"""Табель — учёт рабочего времени и выплат. Windows (Tkinter). ВЕРСИЯ 2.0.14-card-states."""
+"""Табель — учёт рабочего времени и выплат. Windows (Tkinter). ВЕРСИЯ 2.0.15-dpi."""
 import os
 import sys
 import json
@@ -60,13 +60,42 @@ WEEK_COLS = ("wd", "date", "time", "hours", "xtime", "xhours", "works",
 WEEK_TITLES = ("День", "Дата", "Время работы", "Кол-во часов", "Доп. время",
                "Доп. часы", "Объём и качество работ", "Оплата за день",
                "Доп. работы", "Премия", "Штраф", "Итого", "Одобрено")
-WEEK_WIDTHS = (40, 66, 104, 74, 92, 66, 300, 92, 84, 70, 74, 96, 64)
+_WEEK_WIDTHS_BASE = (40, 66, 104, 74, 92, 66, 300, 92, 84, 70, 74, 96, 84)
+_HIST_WIDTHS_BASE = (84, 46, 110, 74, 70, 452, 110)
+_HIST_WIDTHS_MGR_BASE = (84, 46, 110, 74, 452, 110)
+WEEK_WIDTHS = _WEEK_WIDTHS_BASE
+HIST_WIDTHS = _HIST_WIDTHS_BASE
+HIST_WIDTHS_MGR = _HIST_WIDTHS_MGR_BASE
 COL_COLORS = {"works": "#2f81f1", "xpay": "#d762de", "bonus": "#2f81f1",
               "pen": "#cd142e", "appr": "#249d07"}
 WEEK_BOLD = (FONT, 14, "bold")
 CHECK_FONT = (FONT, 18, "bold")
-HIST_WIDTHS = (84, 46, 110, 74, 70, 452, 110)
-HIST_WIDTHS_MGR = (84, 46, 110, 74, 452, 110)
+
+def _enable_dpi_awareness():
+    """Сообщаем Windows, что окно само умеет масштабироваться.
+
+    Без этого система растягивает окно как картинку: на 125–150% интерфейс
+    выглядит крупным и мутным. Вызывать до создания Tk.
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        try:
+            # Per-monitor DPI aware v2 (Windows 10+)
+            ctypes.windll.user32.SetProcessDpiAwarenessContext(-4)
+            return
+        except Exception:
+            pass
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+            return
+        except Exception:
+            pass
+        ctypes.windll.user32.SetProcessDPIAware()
+    except Exception:
+        pass
+
 
 def _asset(name):
     bases = []
@@ -223,7 +252,7 @@ class WeekTable(tk.Frame):
             cell_fg, cell_font = fg, base_font
             if c == "appr":
                 if approved is True: cell_fg, cell_font = APPROVED_COLOR, CHECK_FONT
-                elif approved is False: cell_fg, cell_font = "#9AA7B2", (FONT, 16, "bold")
+                elif approved is False: cell_fg, cell_font = "#9AA7B2", (FONT, ui.px(16), "bold")
             wrap = (w - 8) if c in ("works", "time", "xtime") else 0
             lab = tk.Label(row, text=values[i], bg=bg, fg=cell_fg, font=cell_font, wraplength=wrap,
                            justify="left" if c == "works" else "center",
@@ -376,7 +405,7 @@ class TokenDialog(tk.Toplevel):
         tk.Label(pad, text="Аккаунт создан. Токен сотрудника:", bg=T["surface"], fg=T["accent_dark"], font=ui.F_H2).pack(anchor="w")
         tk.Label(pad, text="Введите этот код на телефоне: «Настройки → Синхронизация с Windows → Привязать».",
                  bg=T["surface"], fg=T["text_muted"], font=F_SMALL, wraplength=420, justify="left").pack(anchor="w", pady=(4, 10))
-        self.ent = tk.Entry(pad, font=("Consolas", 13), justify="center", bg=T["white"], fg=T["text"], relief="flat",
+        self.ent = tk.Entry(pad, font=("Consolas", ui.px(13)), justify="center", bg=T["white"], fg=T["text"], relief="flat",
                             highlightthickness=1, highlightbackground=T["border"], insertbackground=T["text"],
                             state="readonly", readonlybackground=T["white"])
         self.ent.pack(fill="x", ipady=7)
@@ -444,8 +473,6 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("Табель 2.0 — учёт рабочего времени и выплат")
-        self.geometry("1180x760")
-        self.minsize(1024, 640)
         self.configure(bg=T["bg"])
         try: self.iconbitmap(_asset("icon.ico"))
         except Exception: pass
@@ -482,6 +509,9 @@ class App(tk.Tk):
         self._log_sync("start", "приложение запущено; device_id=%s; creds=%s"
                        % (self.sync_client.device_id if self.sync_client else "-", bool(self._has_role_creds())))
 
+        # Масштаб интерфейса считаем до сборки виджетов: шрифты, отступы,
+        # ширины колонок и размеры окна должны быть уже согласованы.
+        self._apply_ui_scale()
         ui.install_styles(self)
         self.role = self.db.get("role", "employee")
         self._build_header()
@@ -499,6 +529,93 @@ class App(tk.Tk):
         self._outbox_loop()
         if SYNC_AVAILABLE and not self._has_role_creds():
             self.after(600, self.open_registration)
+
+    def _resolve_ui_scale(self):
+        """Приоритет: переменная окружения → сохранённый выбор → DPI системы."""
+        env = os.environ.get("TABEL_UI_SCALE", "").strip()
+        if env:
+            try: return float(env.replace(",", "."))
+            except ValueError: pass
+        saved = str(self.db.get("ui_scale", "auto") or "auto")
+        if saved != "auto":
+            try: return float(saved.replace(",", "."))
+            except ValueError: pass
+        try:
+            dpi = float(self.winfo_fpixels("1i"))
+        except Exception:
+            dpi = 96.0
+        return max(1.0, min(2.0, dpi / 96.0))
+
+    def _apply_ui_scale(self):
+        global FONT, F_H1, F_H2, F_BODY, F_BODY_B, F_SMALL, F_BIG_NUM, F_GIANT
+        global WEEK_BOLD, CHECK_FONT, WEEK_WIDTHS, HIST_WIDTHS, HIST_WIDTHS_MGR
+        self.ui_scale = ui.set_scale(self._resolve_ui_scale())
+        for name in ("FONT", "F_H1", "F_H2", "F_BODY", "F_BODY_B", "F_SMALL",
+                     "F_BIG_NUM", "F_GIANT"):
+            globals()[name] = getattr(ui, name)
+        WEEK_BOLD = (FONT, ui.px(14), "bold")
+        CHECK_FONT = (FONT, ui.px(18), "bold")
+        WEEK_WIDTHS = tuple(ui.px(v) for v in _WEEK_WIDTHS_BASE)
+        HIST_WIDTHS = tuple(ui.px(v) for v in _HIST_WIDTHS_BASE)
+        HIST_WIDTHS_MGR = tuple(ui.px(v) for v in _HIST_WIDTHS_MGR_BASE)
+
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        w = min(ui.px(1180), int(sw * 0.94))
+        h = min(ui.px(760), int(sh * 0.90))
+        w = max(ui.px(900), w)
+        h = max(ui.px(600), h)
+        self.geometry("%dx%d+%d+%d" % (w, h, max(0, (sw - w) // 2), max(0, (sh - h) // 2)))
+        self.minsize(min(ui.px(1000), sw), min(ui.px(620), sh))
+        self._fit_week_widths(w)
+        self._log_sync("ui", "масштаб %.2f, окно %dx%d, экран %dx%d" % (self.ui_scale, w, h, sw, sh))
+
+    def _fit_week_widths(self, win_w):
+        """Сжимаем таблицу под ширину окна: сначала колонку работ, потом все."""
+        global WEEK_WIDTHS
+        cols = list(WEEK_WIDTHS)
+        avail = max(int(win_w) - 40, ui.px(500))
+        works_i = WEEK_COLS.index("works")
+        total = sum(cols)
+        if total > avail:
+            room = max(0, cols[works_i] - ui.px(150))
+            shrink = min(total - avail, room)
+            cols[works_i] -= shrink
+            total -= shrink
+        if total > avail and total > 0:
+            k = avail / float(total)
+            cols = [max(ui.px(28), int(round(c * k))) for c in cols]
+        WEEK_WIDTHS = tuple(cols)
+
+    def open_scale_dialog(self):
+        win = tk.Toplevel(self)
+        win.title("Масштаб интерфейса")
+        win.transient(self)
+        win.resizable(False, False)
+        win.configure(bg=T["surface"])
+        pad = tk.Frame(win, bg=T["surface"])
+        pad.pack(fill="both", padx=18, pady=16)
+        tk.Label(pad, text="Масштаб интерфейса", bg=T["surface"], fg=T["accent_dark"],
+                 font=ui.F_H2).pack(anchor="w")
+        tk.Label(pad, text="«Авто» подстраивается под масштаб Windows. Изменение применится "
+                           "после перезапуска программы.",
+                 bg=T["surface"], fg=T["text_muted"], font=ui.F_SMALL,
+                 wraplength=380, justify="left").pack(anchor="w", pady=(4, 10))
+        var = tk.StringVar(value=str(self.db.get("ui_scale", "auto") or "auto"))
+        for value, label in (("auto", "Авто (по DPI системы)"), ("1", "100%"),
+                             ("1.25", "125%"), ("1.5", "150%")):
+            tk.Radiobutton(pad, text=label, value=value, variable=var, bg=T["surface"],
+                           fg=T["text"], activebackground=T["surface"], font=ui.F_BODY,
+                           anchor="w", selectcolor=T["surface"]).pack(fill="x")
+
+        def save():
+            self.db.set("ui_scale", var.get())
+            win.destroy()
+            ui.toast(self, "Сохранено. Перезапустите программу, чтобы применить.")
+
+        row = tk.Frame(pad, bg=T["surface"])
+        row.pack(fill="x", pady=(10, 0))
+        ttk.Button(row, text="Сохранить", style="Accent.TButton", command=save).pack(side="left")
+        ttk.Button(row, text="Отмена", style="Ghost.TButton", command=win.destroy).pack(side="left", padx=(8, 0))
 
     def _employee_creds(self):
         return (self.db.get("employee_id", ""), self.db.get("employee_token", "") or self.db.get("secret_key", ""))
@@ -1079,17 +1196,21 @@ class App(tk.Tk):
         head.pack_propagate(False)
         left = tk.Frame(head, bg=T["accent"])
         left.pack(side="left", padx=22)
-        tk.Label(left, text="ТАБЕЛЬ 2.0", bg=T["accent"], fg="white", font=(FONT, 18, "bold")).pack(anchor="w", pady=(14, 0))
+        tk.Label(left, text="ТАБЕЛЬ 2.0", bg=T["accent"], fg="white", font=(FONT, ui.px(18), "bold")).pack(anchor="w", pady=(ui.px(14), 0))
         role_text = "Руководитель" if self.role == "manager" else "Сотрудник"
         tk.Label(left, text="учёт рабочего времени и выплат   •   режим: %s" % role_text, bg=T["accent"], fg="#DCEBF8", font=F_SMALL).pack(anchor="w")
         right = tk.Frame(head, bg=T["accent"])
         right.pack(side="right", padx=22)
-        self.lbl_today = tk.Label(right, bg=T["accent"], fg="white", font=(FONT, 11, "bold"))
+        self.lbl_today = tk.Label(right, bg=T["accent"], fg="white", font=(FONT, ui.px(11), "bold"))
         self.lbl_today.pack(anchor="e", pady=(16, 0))
         today = dt.date.today()
         self.lbl_today.config(text="Сегодня: %s, %d %s %d" % (WEEKDAYS_RU[today.weekday()], today.day, MONTHS_RU[today.month - 1].lower(), today.year))
         self.lbl_week_head = tk.Label(right, bg=T["accent"], fg="#DCEBF8", font=F_SMALL)
         self.lbl_week_head.pack(anchor="e")
+        lbl_scale = tk.Label(right, text="Масштаб интерфейса", bg=T["accent"], fg="#DCEBF8",
+                             font=F_SMALL, cursor="hand2")
+        lbl_scale.pack(anchor="e", pady=(4, 0))
+        lbl_scale.bind("<Button-1>", lambda e: self.open_scale_dialog())
 
     def _build_manager_ui(self):
         nb = getattr(self, "nb", None)
@@ -1156,9 +1277,9 @@ class App(tk.Tk):
         bar = tk.Frame(root, bg=T["surface"], highlightbackground=T["border"], highlightthickness=1)
         bar.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(6, 10))
         ttk.Button(bar, text="◀", style="Nav.TButton", command=lambda: self.shift_day(-1)).pack(side="left", padx=(10, 6), pady=8)
-        self.lbl_wd = tk.Label(bar, bg=T["surface"], fg=T["accent_dark"], font=(FONT, 15, "bold"))
+        self.lbl_wd = tk.Label(bar, bg=T["surface"], fg=T["accent_dark"], font=(FONT, ui.px(15), "bold"))
         self.lbl_wd.pack(side="left", padx=(4, 10))
-        self.lbl_date = tk.Label(bar, bg=T["surface"], fg=T["text"], font=(FONT, 13))
+        self.lbl_date = tk.Label(bar, bg=T["surface"], fg=T["text"], font=(FONT, ui.px(13)))
         self.lbl_date.pack(side="left")
         ttk.Button(bar, text="▶", style="Nav.TButton", command=lambda: self.shift_day(1)).pack(side="left", padx=8)
         ttk.Button(bar, text="Сегодня", style="Ghost.TButton", command=lambda: self.load_date(dt.date.today())).pack(side="left", padx=4)
@@ -1202,7 +1323,7 @@ class App(tk.Tk):
 
         c_work = Card(left.inner, "Объём и качество произведённых работ")
         c_work.grid(row=1, column=0, sticky="new", pady=(10, 0))
-        self.txt_works = tk.Text(c_work.body, height=5, font=(FONT, 11), wrap="word", bg=T["white"], fg=T["text"], relief="flat",
+        self.txt_works = tk.Text(c_work.body, height=5, font=(FONT, ui.px(11)), wrap="word", bg=T["white"], fg=T["text"], relief="flat",
                                  highlightthickness=1, highlightbackground=T["border"], highlightcolor=T["accent"], padx=8, pady=6)
         self.txt_works.pack(fill="both", expand=True)
 
@@ -1227,7 +1348,7 @@ class App(tk.Tk):
         self.f_xfixed = self._alt_field(r2, "Сумма за доп. работы, ₽", 12, "например 250")
         self.f_xfixed.var.trace_add("write", lambda *a: self.recalc())
         tk.Label(ei, text="Описание дополнительных работ", bg=T["surface_alt"], fg=T["text_muted"], font=F_SMALL).pack(anchor="w", pady=(10, 2))
-        self.txt_xworks = tk.Text(ei, height=2, font=(FONT, 10), wrap="word", bg=T["white"], fg=T["text"], relief="flat",
+        self.txt_xworks = tk.Text(ei, height=2, font=(FONT, ui.px(10)), wrap="word", bg=T["white"], fg=T["text"], relief="flat",
                                   highlightthickness=1, highlightbackground=T["border"], highlightcolor=T["accent"], padx=8, pady=4)
         self.txt_xworks.pack(fill="x")
 
@@ -1262,7 +1383,7 @@ class App(tk.Tk):
             r = tk.Frame(bc, bg=T["surface"])
             r.pack(fill="x", pady=3)
             tk.Label(r, text=label, bg=T["surface"], fg=T["text"], font=F_BODY).pack(side="left")
-            v = tk.Label(r, text="0 ₽", bg=T["surface"], fg=T["text"], font=(FONT, 12, "bold"))
+            v = tk.Label(r, text="0 ₽", bg=T["surface"], fg=T["text"], font=(FONT, ui.px(12), "bold"))
             v.pack(side="right")
             self.rows_money[key] = v
 
@@ -1275,7 +1396,7 @@ class App(tk.Tk):
         tot = tk.Frame(bc, bg=T["surface"])
         tot.pack(fill="x")
         tk.Label(tot, text="ИТОГО ЗА ДЕНЬ", bg=T["surface"], fg=T["accent_dark"], font=F_BODY_B).pack(side="left")
-        self.lbl_total_day = tk.Label(tot, text="0 ₽", bg=T["surface"], fg=T["ok"], font=(FONT, 20, "bold"))
+        self.lbl_total_day = tk.Label(tot, text="0 ₽", bg=T["surface"], fg=T["ok"], font=(FONT, ui.px(20), "bold"))
         self.lbl_total_day.pack(side="right")
 
         c_act = Card(right.inner)
@@ -1317,7 +1438,7 @@ class App(tk.Tk):
         bar = tk.Frame(root, bg=T["surface"], highlightbackground=T["border"], highlightthickness=1)
         bar.grid(row=0, column=0, sticky="ew", pady=(6, 10))
         ttk.Button(bar, text="◀", style="Nav.TButton", command=lambda: self.shift_week(-1)).pack(side="left", padx=(10, 6), pady=8)
-        self.lbl_week = tk.Label(bar, bg=T["surface"], fg=T["accent_dark"], font=(FONT, 14, "bold"))
+        self.lbl_week = tk.Label(bar, bg=T["surface"], fg=T["accent_dark"], font=(FONT, ui.px(14), "bold"))
         self.lbl_week.pack(side="left", padx=8)
         ttk.Button(bar, text="▶", style="Nav.TButton", command=lambda: self.shift_week(1)).pack(side="left", padx=6)
         ttk.Button(bar, text="Текущая неделя", style="Ghost.TButton", command=lambda: self.load_date(dt.date.today())).pack(side="left")
@@ -1377,7 +1498,7 @@ class App(tk.Tk):
         vs.pack(side="right", fill="y")
         self.htree.tag_configure("odd", background="#F7FAFD")
         self.htree.tag_configure("wtotal", background="#E3EDF7", font=F_BODY_B)
-        self.htree.tag_configure("mtotal", background="#C9DFF2", font=(FONT, 11, "bold"))
+        self.htree.tag_configure("mtotal", background="#C9DFF2", font=(FONT, ui.px(11), "bold"))
         self.htree.bind("<Double-1>", self._htree_open_day)
 
     def _build_settings_tab(self):
@@ -1412,7 +1533,7 @@ class App(tk.Tk):
         c4 = Card(root, "Данные и резервные копии")
         c4.grid(row=1, column=1, sticky="new", pady=6)
         tk.Label(c4.body, text="База данных:", bg=T["surface"], fg=T["text_muted"], font=F_SMALL).pack(anchor="w")
-        tk.Label(c4.body, text=self.db.path, bg=T["surface"], fg=T["text"], font=("Consolas", 8), wraplength=430, justify="left").pack(anchor="w", pady=(0, 10))
+        tk.Label(c4.body, text=self.db.path, bg=T["surface"], fg=T["text"], font=("Consolas", ui.px(8)), wraplength=430, justify="left").pack(anchor="w", pady=(0, 10))
         ttk.Button(c4.body, text="Сохранить резервную копию (.json)", style="Ghost.TButton", command=self.backup).pack(fill="x", pady=3)
         ttk.Button(c4.body, text="Восстановить из копии (.json)", style="Ghost.TButton", command=self.restore).pack(fill="x", pady=3)
         ttk.Button(c4.body, text="Открыть папку с данными", style="Ghost.TButton", command=self.open_folder).pack(fill="x", pady=3)
@@ -1421,7 +1542,7 @@ class App(tk.Tk):
         b5 = c5.body
         self.lbl_reg = tk.Label(b5, text="", bg=T["surface"], fg=T["text"], font=F_BODY_B, anchor="w")
         self.lbl_reg.pack(fill="x")
-        self.lbl_dev = tk.Label(b5, text="", bg=T["surface"], fg=T["text_muted"], font=("Consolas", 8), anchor="w", wraplength=760, justify="left")
+        self.lbl_dev = tk.Label(b5, text="", bg=T["surface"], fg=T["text_muted"], font=("Consolas", ui.px(8)), anchor="w", wraplength=760, justify="left")
         self.lbl_dev.pack(fill="x", pady=(2, 4))
         self.lbl_sync_stat = tk.Label(b5, text="", bg=T["surface"], fg=T["text_muted"], font=F_SMALL, anchor="w", wraplength=760, justify="left")
         self.lbl_sync_stat.pack(fill="x", pady=(0, 8))
@@ -1662,7 +1783,7 @@ class App(tk.Tk):
         r = tk.Frame(self.wk_mini, bg=T["surface"])
         r.pack(fill="x")
         tk.Label(r, text="За неделю", bg=T["surface"], fg=T["accent_dark"], font=F_BODY_B).pack(side="left")
-        tk.Label(r, text=fmt_money(t.total_pay), bg=T["surface"], fg=T["ok"], font=(FONT, 13, "bold")).pack(side="right")
+        tk.Label(r, text=fmt_money(t.total_pay), bg=T["surface"], fg=T["ok"], font=(FONT, ui.px(13), "bold")).pack(side="right")
 
     def refresh_history(self):
         months = self.db.filled_months()
@@ -2179,7 +2300,7 @@ class EmployeeView(tk.Frame):
         bar = tk.Frame(root, bg=T["surface"], highlightbackground=T["border"], highlightthickness=1)
         bar.grid(row=0, column=0, sticky="ew", pady=(6, 10))
         ttk.Button(bar, text="◀", style="Nav.TButton", command=lambda: self.shift_week(-1)).pack(side="left", padx=(10, 6), pady=8)
-        self.lbl_week = tk.Label(bar, bg=T["surface"], fg=T["accent_dark"], font=(FONT, 14, "bold"))
+        self.lbl_week = tk.Label(bar, bg=T["surface"], fg=T["accent_dark"], font=(FONT, ui.px(14), "bold"))
         self.lbl_week.pack(side="left", padx=8)
         ttk.Button(bar, text="▶", style="Nav.TButton", command=lambda: self.shift_week(1)).pack(side="left", padx=6)
         ttk.Button(bar, text="Текущая неделя", style="Ghost.TButton", command=self.goto_today).pack(side="left")
@@ -2432,7 +2553,7 @@ class EmployeeView(tk.Frame):
         vs.pack(side="right", fill="y")
         self.htree.tag_configure("odd", background="#F7FAFD")
         self.htree.tag_configure("wtotal", background="#E3EDF7", font=F_BODY_B)
-        self.htree.tag_configure("mtotal", background="#C9DFF2", font=(FONT, 11, "bold"))
+        self.htree.tag_configure("mtotal", background="#C9DFF2", font=(FONT, ui.px(11), "bold"))
         payc = Card(right, "Выплаты зарплаты (обобщённо)")
         payc.grid(row=1, column=0, sticky="nsew", pady=(10, 0))
         pcols = ("week", "pdate", "sig", "sum")
@@ -2616,4 +2737,5 @@ class EmployeeView(tk.Frame):
         elif tab == 1: self.refresh_hist()
 
 if __name__ == "__main__":
+    _enable_dpi_awareness()
     App().mainloop()

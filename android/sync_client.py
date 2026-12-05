@@ -122,6 +122,12 @@ class SyncClient:
                 continue
 
             emp_id = self.employee_id or str(row.get("employee_id") or "")
+            row_emp = str(row.get("employee_id") or "")
+            if row_emp and emp_id and row_emp != emp_id:
+                # Строка из очереди прежнего аккаунта: отправлять её новому нельзя.
+                storage.finish_outbox(row_id, None, commit=False)
+                note("outbox", "день %s: очередь прежнего аккаунта, пропущено" % date)
+                continue
             try: version = int(row.get("version") or 1)
             except (TypeError, ValueError): version = 1
             body = {"date": date, "entry": payload, "version": version}

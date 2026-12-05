@@ -546,6 +546,35 @@ class Storage:
         self.conn.commit()
         return len(rows)
 
+    def count_days(self):
+        row = self.conn.execute("SELECT COUNT(*) AS c FROM days").fetchone()
+        return int(row["c"] if row else 0)
+
+    def export_days_backup(self, path):
+        """Резервная копия только дней (без токенов и настроек аккаунта)."""
+        rows = self.conn.execute("SELECT * FROM days ORDER BY date").fetchall()
+        data = {"app": APP_NAME, "exported": dt.datetime.now().isoformat(timespec="seconds"),
+                "days": [dict(r) for r in rows]}
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        return path
+
+    def clear_outbox(self):
+        self.conn.execute("DELETE FROM outbox")
+        self.conn.commit()
+
+    def wipe_account_data(self):
+        """Очищает локальные дни, очередь и отметки выплат.
+        Вызывается при регистрации НОВОГО аккаунта на этом ПК, чтобы записи
+        предыдущего сотрудника не ушли под новым employee_id."""
+        self.conn.execute("DELETE FROM days")
+        self.conn.execute("DELETE FROM outbox")
+        keys = [r["key"] for r in self.conn.execute("SELECT key FROM settings")]
+        for key in keys:
+            if key.startswith("received_week_") or key.startswith("received_on_") or key.startswith("payver_"):
+                self.conn.execute("DELETE FROM settings WHERE key=?", (key,))
+        self.conn.commit()
+
     def close(self):
         try: self.conn.close()
         except Exception: pass
